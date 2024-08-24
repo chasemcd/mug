@@ -24,7 +24,7 @@ except ImportError:
     print(
         "cv2 not installed. This is required if you're not "
         "defining a rendering function and want to (inefficiently) "
-        "have the canvas display whatever is returned from `env.render()`."
+        "have the canvas display whatever is returned from `env.render('rgb_array')`."
     )
 
 from interactive_gym.configurations import (
