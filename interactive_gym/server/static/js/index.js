@@ -115,7 +115,7 @@ $(function() {
         $("#startButton").hide();
         $("#startButton").attr("disabled", true);
         start_pressed = true;
-        socket.emit("join", {session_id: window.sessionId});
+        socket.emit("join_game", {session_id: window.sessionId});
 
     })
 })
@@ -125,8 +125,8 @@ socket.on('server_session_id', function(data) {
 });
 
 socket.on('connect', function() {
-    // Emit an event to the server with the subject_name
-    socket.emit('register_subject_name', { subject_name: subjectName });
+    // Emit an event to the server with the subject_id
+    socket.emit('register_subject_id', { subject_id: subjectName });
     socket.emit('request_pyodide_initialization', {});
 });
 
@@ -459,3 +459,49 @@ socket.on('update_game_page_text', function(data) {
 socket.on('request_pressed_keys', function(data) {
     socket.emit('send_pressed_keys', {'pressed_keys': Object.keys(ui_utils.pressedKeys), session_id: window.sessionId});
 });
+
+
+
+
+
+//  UPDATED
+
+
+socket.on("activate_scene", function(data) {
+    activateScene(data);
+});
+
+
+socket.on("terminate_scene", function(data) {
+    terminateScene(data);
+}); 
+
+
+function activateScene(data) {
+    if (data.scene_type == "StaticScene") {
+        startStaticScene(data);
+    } else if (data.scene_type == "EndScene") {
+        startEndScene(data);
+    } else if (data.scene_type == "GymScene") {
+        startGymScene(data);
+    }
+};
+
+function terminateScene() {
+    if (data.scene_type == "StaticScene") {
+        terminateStaticScene(data);
+    } else if (data.scene_type == "EndScene") {
+        terminateStartEndScene(data);
+    } else if (data.scene_type == "GymScene") {
+        terminateGymScene(data);
+    }
+}
+
+
+$(function() {
+    $('#advanceButton').click( () => {
+        $("#advanceButton").hide();
+        $("#advanceButton").attr("disabled", true);
+        socket.emit("advance_scene", {session_id: window.sessionId});
+    })
+})
