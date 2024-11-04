@@ -91,7 +91,7 @@
 
     function checkStartButtonState() {
         const mode = document.getElementById('partner-mode').value;
-        const startButton = document.getElementById('startButton');
+        var startButton = document.getElementById('startButton');
         
         if (!window.startConditionMet) {
             startButton.disabled = true;
@@ -151,7 +151,7 @@
 
     document.getElementById('startButton').disabled = true;
     var intervalId = setInterval(() => {
-        const startButton = document.getElementById('startButton');
+        var startButton = document.getElementById('startButton');
         if (!startButton.disabled && !window.startConditionMet) {
             startButton.disabled = true;
             window.startConditionMet = true;
