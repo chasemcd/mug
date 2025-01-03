@@ -46,6 +46,7 @@ ACTION_MAPPING = {
     "ArrowRight": RIGHT,
 }
 
+
 # Define the start scene, which is the landing page for participants.
 start_scene = (
     static_scene.StartScene()
@@ -58,27 +59,27 @@ start_scene = (
         scene_header="Welcome",
         scene_body=(
             "Welcome to the Slime Volleyball experiment! This is a demonstration of "
-            "how to set up a basic experiment with an environment that renders via an RGB image.",
+            "how to set up a basic experiment with a human and AI interacting together.",
         ),
     )
 )
 
 
-slime_sceme = (
+slime_scene = (
     gym_scene.GymScene()
     .scene(scene_id="slime_gym_scene", experiment_config={})
-    .policies(policy_mapping=POLICY_MAPPING, frame_skip=5)
+    .policies(policy_mapping=POLICY_MAPPING, frame_skip=1)
     .rendering(
         fps=30,
-        game_width=400,
-        game_height=300,
+        game_width=600,
+        game_height=250,
     )
     .gameplay(
         default_action=NOOP,
         action_mapping=ACTION_MAPPING,
         num_episodes=5,
         max_steps=3000,
-        input_mode=configuration_constants.InputModes.SingleKeystroke,
+        input_mode=configuration_constants.InputModes.PressedKeys,
     )
     .user_experience(
         scene_header="Slime Volleyball",
@@ -95,28 +96,21 @@ slime_sceme = (
     )
     .pyodide(
         run_through_pyodide=True,
-        environment_initialization_code="""
-from slimevb import slimevolley_env
-
-config = {
-    "human_inputs": True,
-}
-env = slimevolley_env.SlimeVolleyEnv(config=config, render_mode="rgb_array")
-        """,
+        environment_initialization_code_filepath="interactive_gym/examples/slime_volleyball/slimevb_env.py",
         packages_to_install=[
-            "slimevb==0.0.1",
+            "slimevb==0.0.2",
             "opencv-python",
-            "six",
-            "pyglet",
         ],
     )
 )
+
+# slime_scene.action_mapping = ACTION_MAPPING
 
 
 stager = stager.Stager(
     scenes=[
         start_scene,
-        slime_sceme,
+        slime_scene,
         oc_scenes.end_scene,
     ]
 )
