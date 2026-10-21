@@ -1,7 +1,8 @@
 # Multi-User Gymnasium (MUG)
 
 ![PyPI - Version](https://img.shields.io/pypi/v/multi-user-gymnasium)
-![PyPI - Downloads](https://img.shields.io/pypi/dm/multi-user-gymnasium)
+[![Total Downloads](https://static.pepy.tech/badge/multi-user-gymnasium)](https://pepy.tech/project/multi-user-gymnasium)
+[![Paper](https://img.shields.io/badge/Paper-Behavior%20Research%20Methods-blue)](https://link.springer.com/article/10.3758/s13428-026-03078-x)
 
 <div align="center">
   <img src="docs/assets/images/mug_logo.png" alt="MUG logo" width="300"/>
