@@ -224,6 +224,11 @@ def seat_game(
                     actor_id=derived_id("actor", scope),
                     resolve_secret=seat.resolve_secret,
                     text_view=seat.text_view,
+                    # The environment's own word for the seat, unless the study
+                    # had something better to say. It is what makes a transcript
+                    # of two model chefs readable: "chef 0" and "chef 1" say who
+                    # is who in the game, where "Them" and "Them" say nothing.
+                    name=seat.name or agent_id,
                 )
             )
     return AgentGameSpec(

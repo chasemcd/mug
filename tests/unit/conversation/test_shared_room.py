@@ -537,3 +537,42 @@ def test_a_room_with_no_channels_is_refused() -> None:
             channels=[],
             now=lambda: _START,
         )
+
+
+def test_a_room_keeps_what_it_is_told_about_a_member() -> None:
+    """A member is rebuilt on the way in, and a field left out is a field dropped.
+
+    ``add_member`` builds a new member rather than keeping the one it is given, so
+    that the channels can be cut down to the ones the room declares. Every other
+    field has to be named in that rebuild. One that is not does not keep its
+    default -- it is silently thrown away, and the caller that set it has no way to
+    find out.
+
+    It has already happened once: the name a participant sees a speaker called was
+    set on the member, dropped here, and every message in a room of three read
+    "Them". The whole chain worked and the room quietly undid it.
+    """
+    room = ChatRoom(
+        store=InMemoryStore(),
+        interaction_id="interaction_" + _UUID.format(0x90),
+        channels=[RoomChannel(key="chat")],
+        now=lambda: _START,
+    )
+    actor_id = "actor_" + _UUID.format(0x91)
+
+    held = room.add_member(
+        RoomMember(
+            actor_id=actor_id,
+            channels=("chat", "a-channel-this-room-does-not-have"),
+            kind="model",
+            name="chef 1",
+        )
+    )
+
+    assert held.channels == ("chat",), "the room kept a channel it does not declare"
+    assert held.name == "chef 1", (
+        "the room dropped the name it was given; a field the rebuild does not name "
+        "is a field nobody can set"
+    )
+    kept = room.member(actor_id)
+    assert kept is not None and kept.name == "chef 1"

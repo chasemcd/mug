@@ -242,10 +242,31 @@ class ScheduledSeat:
         *,
         default_action: int = 0,
         carry_out: Callable[[int | None], int | None] | None = None,
+        acts_every: int = 1,
     ) -> None:
         self._default = int(default_action)
         self._carry_out = carry_out
         self._chosen: int | None = None
+        # How often the choice is carried out. It is the same frame skip every
+        # other seat on a grid has: a partner that acted on all thirty frames a
+        # second crossed the kitchen in the time a person crossed a fifth of it,
+        # and a teammate you cannot follow is not one you can work with.
+        self._pace = Pace(acts_every, default_action)
+        # Whether the last frame carried anything out. A seat that is doing
+        # something is not interrupted by a message; one standing still is.
+        self._idle = True
+
+    @property
+    def idle(self) -> bool:
+        """Return whether the seat did nothing on its last frame.
+
+        A choice that is carried out is not idle while it moves the seat; a choice
+        with nowhere to go, no choice at all, and the seat's idle choice all are.
+        It is what a message is read against: somebody who writes to a partner
+        that is standing still is answered at once, and one writing to a partner
+        half way to the pot is read when the pot is reached.
+        """
+        return self._idle
 
     def apply(self, action: int | None) -> None:
         """Set what the seat has chosen, until the next decision chooses again.
@@ -255,6 +276,17 @@ class ScheduledSeat:
         that is told a decision failed has been told nothing, not told to stop.
         """
         self._chosen = None if action is None else int(action)
+
+    @property
+    def chosen(self) -> int | None:
+        """Return the choice the seat holds, or ``None`` when it holds none.
+
+        ``current`` answers the same question for the loop and cannot: it must
+        return an action, so it answers the default for a seat that has chosen
+        nothing, and "chose the idle action" and "chose nothing" come out the same.
+        The difference is the whole of what ``still_doing`` is asked about.
+        """
+        return self._chosen
 
     def current(self) -> int:
         """Return the choice the seat holds now (the scheduler's ``last_action``).
@@ -266,11 +298,21 @@ class ScheduledSeat:
         return self._default if self._chosen is None else self._chosen
 
     def decide(self, observation: object) -> int:
-        """Return this frame's action, ignoring the observation as a person's does."""
+        """Return this frame's action, ignoring the observation as a person's does.
+
+        The **choice** is not paced -- it lasts until the next decision replaces it
+        -- and carrying it out is. A seat with no ``carry_out`` holds an environment
+        action, which is a thing to keep doing rather than a thing to do again, so
+        the pace does not apply to it.
+        """
         if self._carry_out is None:
+            self._idle = self._chosen is None or self._chosen == self._default
             return self._default if self._chosen is None else self._chosen
+        if not self._pace.due():
+            return self._pace.between()
         acted = self._carry_out(self._chosen)
-        return self._default if acted is None else int(acted)
+        self._idle = acted is None
+        return self._pace.hold(self._default if acted is None else int(acted))
 
 
 class ControllerRegistry:

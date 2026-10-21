@@ -40,12 +40,12 @@ The AEC API this adapter consumes (it duck-types the object):
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple, Protocol, cast
 
 import numpy as np
 
+from mug.game.pacing import Pacer
 from mug.game.seams import Clock, SeatActionSource, what_a_seat_reads
 from mug.game.trajectory import TrajectoryFrame
 from mug.game.types import EpisodeBoundary, GameTransition
@@ -330,6 +330,7 @@ async def run_turnbased_episode(
     transitions: list[GameTransition] = []
     trajectory: list[TrajectoryFrame] = []
     frame = 0
+    pacer = Pacer(fps)
     solved = False
     while frame < max_steps and not state.done:
         agent = state.agent
@@ -372,8 +373,7 @@ async def run_turnbased_episode(
         if state.done:
             solved = state.solved
             break
-        if fps > 0:
-            await asyncio.sleep(1 / fps)
+        await pacer.wait()
 
     boundary = _boundary(
         state, episode_id=episode_id, interaction_id=interaction_id, frame=frame

@@ -332,6 +332,31 @@ async def test_the_chat_is_visible_in_the_prompt() -> None:
     assert "cover the left side" in adapter.prompt(0)
 
 
+async def test_a_message_is_marked_answered_once_a_decision_has_read_it() -> None:
+    """A prompt can tell a new instruction from one already acted on.
+
+    A message read as new at every ask is acted on at every ask: "swap roles"
+    from a watcher made two chefs swap seven times in a round. One that arrives
+    while a decision is in flight was not read by it, and stays unanswered.
+    """
+    store, factory, env = InMemoryStore(), _Factory(), _Env()
+    adapter = _Adapter(["Action: WAIT", "Action: WAIT"])
+    controller = _controller(store, factory, env, adapter)
+    first = Message(sender="chef-1", text="cover the left side")
+    controller.record_message(first)
+    assert first.answered is False
+
+    await controller.decide(_ctx(0xB01, env))
+
+    assert first.answered is True, "a decision read the message and did not say so"
+    late = Message(sender="chef-1", text="now the right")
+    controller.record_message(late)
+    assert late.answered is False, "a message nobody has read yet was marked answered"
+    # The thought that decision carried knows it had read one message, which is
+    # what lets a prompt put each message before the choice that followed it.
+    assert controller.thoughts.heard_by(1) == [(controller.thoughts.latest, 1)]
+
+
 async def test_the_history_is_visible_in_the_prompt() -> None:
     """A past partner move reaches the model's prompt through history."""
     store, factory, env = InMemoryStore(), _Factory(), _Env()
@@ -396,3 +421,63 @@ async def test_an_unreadable_reply_falls_back_through_the_scheduler() -> None:
     assert outcome.result.outcome == "failed"
     assert outcome.used_fallback is True
     assert outcome.action == 2  # repeat-last reused the last applied action
+
+
+class _Talker(CookingPartner):
+    """An agent that says whatever its reply's SAY line holds."""
+
+    def say(self, reply: str, env: object, agent_id: str) -> str | None:
+        for line in reply.splitlines():
+            if line.startswith("SAY:"):
+                return line[4:].strip()
+        return None
+
+
+async def test_a_seat_does_not_say_the_same_thing_twice_running() -> None:
+    """A message that reads as one the seat said recently is not published again.
+
+    A model restates itself as often as it says anything new, a word or a comma
+    apart: six variants of one sentence in a round, measured. A transcript holding
+    the same sentence six times over is one nobody reads. So the runtime treats a
+    message whose words are mostly those of a recent one as nothing new; a
+    different sentence is published.
+    """
+    store = InMemoryStore()
+    factory = _Factory()
+    env = _Env()
+    adapter = _Adapter(
+        [
+            "LEFT\nSAY: Pass the onion to me, I'll get it in the pot",
+            "LEFT\nSAY: pass the onion to me, i'll get it in the pot.",
+            "LEFT\nSAY: Hey, pass the onion to me, I'll get it in the pot!",
+            "LEFT\nSAY: Bring a plate to the pot, it's ready",
+            "LEFT\nSAY: Pass the onion to me, I'll get it in the pot",
+        ]
+    )
+    agent = _Talker()
+    controller = LLMController(
+        agent=agent,
+        agent_version=compile_agent(agent, ids=_IDS),
+        provider=_provider(store, adapter),
+        env=env,
+        agent_id="chef-2",
+        new_context=factory,
+        resolve_secret=lambda _: "sk-secret",
+    )
+
+    said: list[str | None] = []
+    for seed in range(5):
+        await controller.decide(_ctx(0xD00 + seed, env))
+        said.append(controller.take_message())
+
+    assert said == [
+        "Pass the onion to me, I'll get it in the pot",
+        None,
+        None,
+        "Bring a plate to the pot, it's ready",
+        None,
+    ], (
+        f"the seat published {said}: a sentence said again -- in any case, with any "
+        "punctuation, or one word added -- must be silence while it is recent, and "
+        "a different one must not"
+    )

@@ -68,6 +68,7 @@ def _ts_web_root(tmp_path: Path) -> Path:
     shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
     return tmp_path
 
+
 # What the study puts in its prompt and what the model answers with. Both are
 # deliberately unmistakable: what is read off the screen has to be the real prompt
 # and the real reply, not a label the client made up.
@@ -224,6 +225,31 @@ def _read_the_drawer(page: Page, address: str) -> str:
     return str(notes.inner_text())
 
 
+def _assert_a_seat_can_be_followed(page: Page) -> None:
+    """One button a seat, in the drawer's head; pressed, only that seat is shown.
+
+    Two model chefs write two interleaved streams, and the question a reader
+    brings is almost always about one of them. A reply's lines are shown as the
+    study reads them, not as the JSON around them.
+    """
+    whos = page.locator("[data-testid=debug-whos] button")
+    assert whos.count() >= 1, "the drawer offers no seat to follow"
+    who = str(whos.first.get_attribute("data-who"))
+    whos.first.click()
+    assert whos.first.get_attribute("aria-pressed") == "true"
+    rows = page.locator("[data-testid=debug-notes] .debug__note")
+    shown = page.evaluate(
+        "() => [...document.querySelectorAll('[data-testid=debug-notes] .debug__note')]"
+        ".filter((one) => !one.hidden).map((one) => one.dataset.who)"
+    )
+    assert shown and all(one == who for one in shown), (
+        f"following {who!r} still showed {sorted(set(shown))}"
+    )
+    assert rows.count() >= len(shown)
+    whos.first.click()
+    assert whos.first.get_attribute("aria-pressed") == "false"
+
+
 def _assert_the_chain_is_on_the_screen(read: str) -> None:
     """The prompt, the reply, and the action read out of it, all of them there."""
     assert _IN_THE_PROMPT in read, (
@@ -248,6 +274,7 @@ def test_the_drawer_holds_the_prompt_and_the_reply_of_a_real_inference(
     page.set_viewport_size(_WINDOW)
     with serving(_study(), debug=True) as address:
         read = _read_the_drawer(page, address)
+        _assert_a_seat_can_be_followed(page)
 
     _assert_the_chain_is_on_the_screen(read)
 
@@ -264,6 +291,7 @@ def test_the_typescript_client_draws_the_same_drawer(
     page.set_viewport_size(_WINDOW)
     with serving(_study(), debug=True, web_root=_ts_web_root(tmp_path)) as address:
         read = _read_the_drawer(page, address)
+        _assert_a_seat_can_be_followed(page)
 
     _assert_the_chain_is_on_the_screen(read)
 

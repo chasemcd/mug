@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -143,12 +143,8 @@ class Asset:
         """
         if self.atlas is None:
             return self
-        return Asset(
-            name=self.name,
-            path=self.path,
-            atlas=None,
-            frames=read_atlas(root / self.atlas, self.name),
-            media_type=self.media_type,
+        return replace(
+            self, atlas=None, frames=read_atlas(root / self.atlas, self.name)
         )
 
     def resolved_media_type(self) -> str:

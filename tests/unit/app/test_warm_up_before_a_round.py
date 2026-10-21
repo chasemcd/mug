@@ -153,7 +153,7 @@ class _Kitchen:
         )
 
 
-def _study(adapter: Any) -> Study:
+def _study(adapter: Any, cook: LLMAgent | None = None) -> Study:
     return Study(
         Game(
             "play",
@@ -164,11 +164,43 @@ def _study(adapter: Any) -> Study:
                 max_steps=3,
                 default_action=1,
             ),
-            seats={"chef": Human(), "partner": Model(_Cook(), adapter=adapter)},
+            seats={"chef": Human(), "partner": Model(cook or _Cook(), adapter=adapter)},
             episodes=_ROUNDS,
             between="Rest",
         ),
         Page("debrief", "# Thanks"),
+    )
+
+
+def test_a_seat_on_a_cloud_model_is_not_warmed_up() -> None:
+    """A cloud model has nothing to warm, and the call is not free.
+
+    There is no runner to load the model into and nothing there caches a prompt.
+    The line is serialised, so a warm-up made as the session opened held the first
+    decisions of a round that began a second later behind it: the chefs' first
+    choices landed eight seconds in instead of two.
+    """
+
+    class _Hosted(_Cook):
+        model = "big-model:cloud"
+
+    adapter = _Adapter("RIGHT")
+    study = _study(adapter, _Hosted())
+    app = build_study_app(study=study, store=InMemoryStore(), gateway=Gateway())
+    with TestClient(app).websocket_connect("/ws") as socket:
+        assert socket.receive_json()["type"] == "handshake_ack"
+        for _ in range(900):
+            frame = cast("dict[str, Any]", socket.receive_json())
+            if frame.get("type") == "interval":
+                socket.send_json({"type": "interval_done"})
+            elif frame.get("type") == "delivery" and (
+                frame["delivery"].get("kind") != "game"
+            ):
+                break
+    assert adapter.decisions, "the seat never decided anything"
+    assert not adapter.warm_ups, (
+        "a cloud model was warmed up: the call buys nothing and holds the first "
+        "decisions of the round behind it"
     )
 
 
@@ -239,9 +271,7 @@ def test_the_warm_up_reads_an_environment_of_its_own() -> None:
     adapter = _Adapter("RIGHT")
     _walk(InMemoryStore(), adapter)
 
-    played = [
-        str(one.payload["messages"][0]["content"]) for one in adapter.decisions
-    ]
+    played = [str(one.payload["messages"][0]["content"]) for one in adapter.decisions]
     assert played, "the seat never decided anything"
     assert all("the pot is at 1" in one for one in played), (
         f"a round was played on a kitchen that had been reset more than once: {played}"

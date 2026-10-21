@@ -63,8 +63,25 @@ export interface GameDelivery {
    */
   size?: readonly number[];
   manifest?: BrowserManifest | MeshManifest;
-  /** Set when this activity is a game and a conversation at once, and where. */
-  chat?: { placement?: 'beside' | 'below' | 'drawer' };
+  /**
+   * Set when this activity is a game and a conversation at once, and where.
+   * `icons` maps what the screen calls a speaker to the name of a declared
+   * picture, drawn beside their lines.
+   */
+  chat?: { placement?: 'beside' | 'below' | 'drawer'; icons?: Record<string, string> };
+  /**
+   * False when this participant has no seat and only watches. A study may seat a
+   * model or a bot in every agent and give the person none; their keys then move
+   * nothing, and the screen must not say they do. Absent means they play.
+   */
+  plays?: boolean;
+  /**
+   * False when this participant watches and the study did not let watchers
+   * write: the conversation is read only, and no message box is shown.
+   */
+  writes?: boolean;
+  /** On the older `mode: 'chat'` spelling: a speaker's name to a declared picture. */
+  icons?: Record<string, string>;
 }
 
 /**
@@ -78,6 +95,8 @@ export interface ChatDelivery {
   kind: 'chat';
   activity_key: string;
   occurrence_key?: string;
+  /** What the screen calls a speaker, to the name of a declared picture. */
+  icons?: Record<string, string>;
 }
 
 /**
@@ -366,10 +385,14 @@ export function renderInterval(
 
 /** The two panes of a composed activity, and where the keyboard is. */
 export interface Panes {
+  /** The grid the two panes are laid out in. */
+  frame: HTMLElement;
   /** The pane the game draws into. */
   game: HTMLElement;
   /** The pane the conversation is mounted in. */
   chat: HTMLElement;
+  /** Whether the two panes are side by side, or the conversation is below. */
+  beside: boolean;
   /** Say which pane owns the keyboard, and let go of any key the game held. */
   showFocus(): void;
   /** Move the keyboard on one stop, or back one when `back` is set. */
@@ -423,12 +446,27 @@ function paneHead(name: string, on: string, off: string): HTMLElement {
  * readable without reading it. The screen never says whether the other party is
  * a person or a model, so the mark carries no meaning beyond "not you".
  */
-export function renderTurn(author: string, name: string): HTMLElement {
+export function renderTurn(
+  author: string,
+  name: string,
+  iconSrc: string | null = null,
+): HTMLElement {
   const one = document.createElement('div');
   one.className = author === 'you' ? 'turn turn--you' : 'turn turn--them';
   one.dataset['author'] = author;
+  one.dataset['name'] = name;
   const who = document.createElement('div');
   who.className = 'turn__who';
+  // A speaker the study gave a picture gets it beside the name. The address
+  // comes from the same table the drawing reads, never from the study's words.
+  if (iconSrc !== null) {
+    const icon = document.createElement('img');
+    icon.className = 'turn__icon';
+    icon.src = iconSrc;
+    icon.alt = '';
+    icon.draggable = false;
+    who.appendChild(icon);
+  }
   const mark = document.createElement('span');
   mark.className = 'turn__mark';
   who.appendChild(mark);
@@ -447,6 +485,21 @@ export function renderTurn(author: string, name: string): HTMLElement {
  * the pane and not to the activity inside it, so it survives the activity being
  * drawn again -- the badge used to disappear the first time a canvas mounted.
  */
+/**
+ * Put a pane's body inside it and return the body.
+ *
+ * A pane is a frame: its head says what it is and whether the keyboard is going
+ * to it, and everything else lives in one scrolling body under that head. The
+ * bundled client has always built the pane this way and the stylesheet the two
+ * clients share is written for it, so this client builds it the same.
+ */
+export function paneBody(host: HTMLElement): HTMLElement {
+  const body = document.createElement('div');
+  body.className = 'pane__body';
+  host.appendChild(body);
+  return body;
+}
+
 export function clearKeepingHead(host: HTMLElement): HTMLElement {
   const head = host.querySelector(':scope > .pane__head');
   host.innerHTML = '';
@@ -460,6 +513,8 @@ export function renderPanes(
   app: HTMLElement,
   placement: 'beside' | 'below' | 'drawer',
   onRelease: () => void,
+  plays = true,
+  writes = true,
 ): Panes {
   app.innerHTML = '';
   const frame = document.createElement('div');
@@ -495,9 +550,18 @@ export function renderPanes(
   app.appendChild(frame);
   app.appendChild(where);
 
-  game.appendChild(paneHead('The game', 'Your keys play', 'The game is paused'));
+  // A participant with no seat is told so: a badge that says "Your keys play"
+  // over a game they cannot touch is a lie beside the thing it is about.
+  const [held, idle] = plays
+    ? ['Your keys play', 'The game is paused']
+    : ['You are watching', 'You are watching'];
+  game.appendChild(paneHead('The game', held, idle));
+  // A watcher the study did not let write reads the conversation and is told
+  // so: no badge that promises their keys write anywhere.
   chat.appendChild(
-    paneHead('The conversation', 'Your keys write here', 'Not writing'),
+    writes
+      ? paneHead('The conversation', 'Your keys write here', 'Not writing')
+      : paneHead('The conversation', 'Reading only', 'Reading only'),
   );
 
   let canvas: HTMLElement | null = null;
@@ -510,8 +574,10 @@ export function renderPanes(
   };
 
   const panes: Panes = {
+    frame,
     game,
     chat,
+    beside,
     showFocus() {
       const inGame = game.contains(document.activeElement);
       const held = inGame ? game : chat;
@@ -525,9 +591,7 @@ export function renderPanes(
             : (badge.dataset['off'] ?? '');
         }
       }
-      where.textContent = inGame
-        ? 'The game has the keyboard. Press Tab to write a message.'
-        : 'The conversation has the keyboard. Press Tab or Escape to play.';
+      where.textContent = focusHint(inGame, plays, writes);
       if (!inGame) {
         onRelease();
       }
@@ -567,10 +631,39 @@ export function renderPanes(
   return panes;
 }
 
+/** The line under the panes that says where the keyboard is. A watcher's keys
+ * play nothing, so it does not tell them to play. */
+function focusHint(inGame: boolean, plays: boolean, writes = true): string {
+  if (inGame) {
+    if (!plays && !writes) {
+      return 'You are watching the game and reading the conversation.';
+    }
+    return plays
+      ? 'The game has the keyboard. Press Tab to write a message.'
+      : 'You are watching the game. Press Tab to write a message.';
+  }
+  return plays
+    ? 'The conversation has the keyboard. Press Tab or Escape to play.'
+    : 'The conversation has the keyboard. Press Tab or Escape to go back to the game.';
+}
+
 /** What the mounted chat screen offers its driver. */
 export interface ChatScreen {
-  /** Add one message to the transcript, from the participant or from the seat. */
-  append(author: 'you' | 'them', text: string, channel?: string): void;
+  /**
+   * Add one message to the transcript, from the participant or from a seat.
+   *
+   * ``called`` is what the **study** calls the author, and "Them" stands in when
+   * it says nothing. It is what a room of more than two needs: every message that
+   * is not the reader's own labelled the same word is a transcript that says who
+   * spoke to nobody. It never says what a speaker *is* -- whether the other party
+   * is a person or a model is the study's to disclose and the study's alone.
+   */
+  append(
+    author: 'you' | 'them',
+    text: string,
+    channel?: string,
+    called?: string,
+  ): void;
   /** Name the channels this participant is in; two or more get a tab each. */
   channels(keys: string[], seat?: string): void;
   /** Show, or take away, the placeholder that stands where a reply will be. */
@@ -668,11 +761,17 @@ export function renderChat(
   app: HTMLElement,
   handlers: ChatHandlers,
   composed = false,
+  writes = true,
+  icons: Record<string, string> = {},
+  iconUrl: (name: string) => string | null = () => null,
 ): ChatScreen {
   // A pane's head belongs to the pane and not to the activity inside it, so it
   // survives the activity being drawn again.
   const keepHead = app.querySelector(':scope > .pane__head');
   app.innerHTML = '';
+  // What this participant's own seat is called, so their own lines -- labelled
+  // "You" -- carry the picture the study gave that seat.
+  let seatKey: string | null = null;
   if (keepHead !== null) {
     app.appendChild(keepHead);
   }
@@ -763,7 +862,11 @@ export function renderChat(
     foot.appendChild(leave);
     dock.appendChild(foot);
   }
-  app.appendChild(dock);
+  // A watcher the study did not let write gets no message box at all. The
+  // server refuses such a frame anyway; the box would be a promise it breaks.
+  if (writes) {
+    app.appendChild(dock);
+  }
   grow();
 
   // One channel is shown at a time. A message that belongs to another channel is
@@ -902,6 +1005,7 @@ export function renderChat(
       asking = null;
     },
     channels(keys, seat) {
+      seatKey = seat ?? null;
       current = keys[0] ?? null;
       tabs.innerHTML = '';
       tabs.hidden = keys.length < 2;
@@ -968,13 +1072,15 @@ export function renderChat(
       transcript.appendChild(line);
       scrollDown();
     },
-    append(author, text, channel) {
+    append(author, text, channel, called) {
       // The reply has arrived, so what stood in for it goes.
       if (author !== 'you') {
         screen.waiting(false);
       }
       const key = channel ?? current ?? '';
-      const line = renderTurn(author, author === 'you' ? 'You' : 'Them');
+      const named = author === 'you' ? 'You' : called || 'Them';
+      const picture = icons[author === 'you' ? (seatKey ?? '') : named];
+      const line = renderTurn(author, named, picture ? iconUrl(picture) : null);
       line.dataset['channel'] = key;
       line.querySelector('.bubble')?.append(text);
       const held = lines.get(key) ?? [];

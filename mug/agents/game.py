@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
 
+from mug.agents.adapters import is_cloud_model
 from mug.agents.multiseat_episode import (
     AgentSeat,
     LocalSeat,
@@ -66,8 +67,9 @@ class AgentSeatSpec:
     adapter that runs its calls; ``ids`` pins the published build. ``agent_id`` is
     the environment agent the seat plays (the key the loop steps), and ``seat_key`` /
     ``actor_id`` are the recorded seat and actor identity. ``resolve_secret`` resolves
-    the agent's credential at call time (unset for a keyless local runner), and
-    ``text_view`` renders the game for this seat's prompt.
+    the agent's credential at call time (unset for a keyless local runner),
+    ``text_view`` renders the game for this seat's prompt, and ``name`` is what a
+    participant sees this seat called when it speaks.
     """
 
     agent: LLMAgent
@@ -78,6 +80,9 @@ class AgentSeatSpec:
     actor_id: str
     resolve_secret: SecretResolver | None = None
     text_view: TextView | None = None
+    # What a participant sees this seat called when it speaks. Empty means the
+    # environment's own word for the seat, which is what ``agent_id`` is.
+    name: str = ""
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,28 @@ class TurnBasedGameSpec:
     max_steps: int = 50
 
 
+def _labels(seat_specs: tuple[AgentSeatSpec, ...]) -> dict[str, str]:
+    """Return what each seat's notes are labelled with, one label a seat.
+
+    The author's own name for the agent, and the seat's own name after it when
+    more than one seat plays that agent. A study that seats one chef twice is not
+    unusual -- an agent definition holds no seat, which is what lets it -- and both
+    seats labelling their notes "localchef" is a drawer that cannot say which chef
+    walked anywhere.
+
+    The name is left alone when it names one seat, because that is every study with
+    a single model partner and "localchef" reads better than "localchef 1".
+    """
+    named: dict[str, list[str]] = {}
+    for one in seat_specs:
+        named.setdefault(one.ids.agent_key or one.seat_key, []).append(one.seat_key)
+    return {
+        seat_key: (name if len(shared) == 1 else f"{name} {seat_key}")
+        for name, shared in named.items()
+        for seat_key in shared
+    }
+
+
 def _compose_seats(
     seat_specs: tuple[AgentSeatSpec, ...],
     env: Any,
@@ -276,6 +303,13 @@ def _compose_seats(
         fallback=FallbackRule(on_timeout=fallback, on_stale=fallback),
         default_action=default_action,
     )
+    # What each seat's notes are labelled with. The author's name for the agent is
+    # the right label and it is not unique: **one agent definition may play several
+    # seats** -- that is what makes an agent seat-agnostic, and a study that seats
+    # the same chef twice is the ordinary way to write one. Both seats then wrote
+    # every note under one name, and neither the drawer nor a person reading it
+    # could tell which of the two had done anything.
+    labels = _labels(seat_specs)
     seats: list[AgentSeat] = []
     for seat_spec in seat_specs:
         provider = ModelProvider(
@@ -300,6 +334,7 @@ def _compose_seats(
             thoughts=memory.thoughts_of(seat_spec.agent_id) if memory else None,
             diagnostics=diagnostics,
             seat_key=seat_spec.seat_key,
+            label=labels[seat_spec.seat_key],
         )
         seats.append(
             AgentSeat(
@@ -311,6 +346,7 @@ def _compose_seats(
                 seat=ScheduledSeat(
                     default_action=default_action,
                     carry_out=_carrying_out(seat_spec.agent, env, seat_spec.agent_id),
+                    acts_every=seat_spec.agent.acts_every,
                 ),
                 text_view=seat_spec.text_view,
             )
@@ -501,14 +537,20 @@ async def warm_up_seats(
     a model in the runner's memory, a prompt prefix in its cache, and the answer to
     "does this provider answer": which is the whole of what a warm-up is for.
 
-    A game with no model seat needs none and makes no call.
+    A game with no model seat needs none and makes no call, and a seat on a
+    **cloud** model is not warmed either: there is no runner to load the model into
+    and nothing there caches a prompt, and the call is not free -- a cloud line is
+    serialised, so a warm-up made as the session opened held the first decisions
+    of a round that began a second later behind it, and the chefs' first choices
+    landed eight seconds in instead of two.
     """
-    if not spec.seats:
+    warmed = tuple(seat for seat in spec.seats if not is_cloud_model(seat.agent.model))
+    if not warmed:
         return []
     spare = _spare_env(spec)
     env = spare() if spare is not None else None
     _scheduler, seats = _compose_seats(
-        spec.seats,
+        warmed,
         env,
         store=store,
         new_context=new_context,
@@ -521,9 +563,7 @@ async def warm_up_seats(
         *[seat.controller.warm_up(new_modelcall_id(), on=env) for seat in seats]
     )
     return [
-        seat.seat_key
-        for seat, ready in zip(seats, answered, strict=True)
-        if not ready
+        seat.seat_key for seat, ready in zip(seats, answered, strict=True) if not ready
     ]
 
 

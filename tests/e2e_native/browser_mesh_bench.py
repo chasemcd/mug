@@ -483,12 +483,13 @@ def play_with_the_keys(
         assert refused is None, (
             f"the room refused the round: {refused}.\n"
             "That is the platform working -- it records a run only when the peers "
-            "agree on it -- but the round is lost. `MeshEngine.finalize` force-"
-            "promotes the frames still speculative at the barrier, so a peer whose "
-            "partner's input never arrived exports its own **prediction** for that "
-            "frame; two peers missing different inputs then hold different "
-            "trajectories. Measured on this machine, the harshest link loses a round "
-            f"this way about one time in six.\n{told}"
+            "agree on it -- but the round is lost. Read the timeline below, not the "
+            "reason: a `capture_conflict` means the peers exported different "
+            "trajectories; a `capture_timeout` with one peer at 'waiting for the "
+            "other players' and the other saying the barrier never closed means the "
+            "finished peer stopped repeating its tail before its partner had it "
+            "(`MeshDriver.linger` is what prevents that); one peer 'waiting for the "
+            f"other players to start' means the start agreement never closed.\n{told}"
         )
         raise AssertionError(
             f"the episode barrier never closed for peers {unfinished}, and no peer "

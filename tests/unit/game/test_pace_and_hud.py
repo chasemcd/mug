@@ -167,3 +167,43 @@ def test_a_game_with_no_status_line_draws_none() -> None:
     commands = _drawn(Surface(), None)
 
     assert [one.op for one in commands] == ["rect"]
+
+
+def test_the_status_band_is_above_the_drawing_and_not_over_it() -> None:
+    """The study's drawing is inset below the band, and keeps every pixel.
+
+    Drawn over the picture, the band covered the top row of the kitchen: the pot.
+    The band is a fixed number of pixels added above the picture, so the canvas
+    is taller by the band and the study's relative drawing fills what is under
+    it. Without a status line nothing is inset and nothing is added.
+    """
+    from mug.game.runtime import HUD_BAND, hud_band
+
+    (wide, tall), band = hud_band((450, 360))
+    assert (wide, tall) == (450, 360 + HUD_BAND)
+    assert band == HUD_BAND / (360 + HUD_BAND)
+    assert hud_band(None)[0] == (600, 400 + HUD_BAND), "a study with no size"
+
+    surface = Surface()
+    packet = render_packet(
+        surface,
+        _board,
+        _frame(7),
+        "episode_019b6000-0000-7000-8000-00000000000a",
+        "player",
+        1,
+        _says,
+        band,
+    )
+    board = next(one for one in packet.commands if one.id == "board")
+    strip = next(one for one in packet.commands if one.id == "mug-hud-band")
+    assert strip.y == 0.0 and strip.h == band
+    assert board.y == band and board.h == 1.0 - band, (
+        f"the drawing was not inset below the band: y={board.y} h={board.h}"
+    )
+    assert board.x == 0.0 and board.w == 1.0, "the width is the picture's own"
+
+    plain = _drawn(Surface(), None)
+    assert [(one.y, one.h) for one in plain] == [(0.0, 1.0)], (
+        "a game with no status line was inset for a band it does not have"
+    )

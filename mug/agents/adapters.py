@@ -33,6 +33,8 @@ keeping with the secret discipline the provider runtime holds.
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, cast
@@ -115,6 +117,46 @@ def _read_body(reply: Any) -> Any:
         return reply.json()
     except ValueError:
         return reply.text
+
+
+# One lock per runner, per event loop. A lock made under one loop cannot be
+# awaited under another, and a test suite runs many loops against one module. The
+# loops are held weakly, and by identity rather than by ``id()``: an id is reused
+# once its loop is collected, and a lock a cancelled call left held under a dead
+# loop was handed, under a recycled id, to a later loop that then waited forever.
+_RUNNER_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, asyncio.Lock]
+] = weakref.WeakKeyDictionary()
+
+
+def is_cloud_model(model: str) -> bool:
+    """Say whether a model tag names Ollama's cloud service rather than a runner."""
+    return model.endswith("-cloud") or model.endswith(":cloud")
+
+
+_is_cloud = is_cloud_model
+
+
+def _thinking(call: ModelCall) -> dict[str, Any]:
+    """Return Ollama's ``think`` field for the reasoning level the payload names."""
+    payload = call.payload
+    if not isinstance(payload, dict):
+        return {}
+    level = cast("dict[str, Any]", payload).get("reasoning")
+    if level == "off":
+        return {"think": False}
+    if level in ("low", "medium", "high"):
+        return {"think": level}
+    return {}
+
+
+def _runner_lock(base_url: str) -> asyncio.Lock:
+    """Return the lock every adapter to one runner shares, on this event loop."""
+    locks = _RUNNER_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    lock = locks.get(base_url)
+    if lock is None:
+        lock = locks[base_url] = asyncio.Lock()
+    return lock
 
 
 # -- the adapters -------------------------------------------------------------
@@ -214,6 +256,26 @@ class OllamaAdapter(ChatAdapter):
 
     provider_name: ClassVar[str] = "oss"
 
+    async def __call__(self, call: ModelCall) -> ModelCompletion:
+        """Run one call, and never two at once against the same runner.
+
+        Measured on Ollama 0.32 with llama3.2: two requests arriving together made
+        the runner answer one of them, about one time in four, with a row of
+        question marks and no token counts. Requests arriving one at a time never
+        did. Two model seats decide at the same moment, so a table of two models
+        sent exactly that -- and one chef in four decisions read nothing and stood
+        still. The lock costs the second seat one reply's wait; garbage cost it the
+        decision.
+        """
+        # The cloud service too. It takes two requests at once without garbage,
+        # but not without cost: measured on gpt-oss:120b-cloud, two mid-round
+        # prompts sent together took 1.7 and 2.4 seconds, the same two one after
+        # the other 1.1 and 0.8 -- the pair is slower together than in turn, and
+        # in a round every call of one seat overlapped a call of the other. One
+        # at a time is faster for both.
+        async with _runner_lock(self._base_url):
+            return await super().__call__(call)
+
     def _request(self, call: ModelCall) -> HttpRequest:
         # ``num_predict`` is Ollama's name for the generation bound, and without it
         # the runner generates until the model decides to stop. A study asks for
@@ -230,6 +292,10 @@ class OllamaAdapter(ChatAdapter):
             "messages": _messages(call),
             "stream": False,
             "options": options,
+            # ``think`` is Ollama's name for how hard a reasoning model thinks: off,
+            # or a level. Left unsaid, gpt-oss:120b spent the whole reply budget
+            # thinking on every third call and answered nothing.
+            **_thinking(call),
             # How long the runner holds the model in memory after a call. The
             # default is five minutes, which is shorter than a participant spends
             # on the consent form and the instructions -- so the first call of the
@@ -247,6 +313,11 @@ class OllamaAdapter(ChatAdapter):
         text = message.get("content")
         if not isinstance(text, str):
             return _error(call, "provider-error", retryable=False)
+        if body.get("eval_count") is None and not text.strip("? \n\t"):
+            # The runner's failure shape: question marks and no counts. It is a
+            # fault of the runner and a retry answers, so it is reported as one
+            # rather than handed to the study as words a model said.
+            return _error(call, "provider-error", retryable=True)
         usage = Usage(
             input_tokens=_as_int(body.get("prompt_eval_count")),
             output_tokens=_as_int(body.get("eval_count")),

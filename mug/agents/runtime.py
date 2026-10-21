@@ -114,6 +114,9 @@ def compile_agent(agent: LLMAgent, *, ids: AgentIds) -> AgentVersion:
             "temperature": agent.temperature,
             "decides_every": agent.decides_every,
             "on_timeout": agent.on_timeout.value,
+            # Named only when set, so an agent that says nothing keeps the digest
+            # it had before the field existed.
+            **({"reasoning": agent.reasoning} if agent.reasoning is not None else {}),
         }
     )
     return AgentVersion(
@@ -154,6 +157,36 @@ def timeout_fallback(agent: LLMAgent) -> Fallback:
     return agent.on_timeout
 
 
+def _plain(text: str) -> frozenset[str]:
+    """Return the words of a message, so a restatement compares equal to the first.
+
+    A model restating itself writes "I'll fetch an onion", then "i'll fetch an
+    onion", then "Hey, i'll fetch an onion!" -- case, punctuation and one word
+    apart. A person reads one sentence three times; the comparison must too.
+    """
+    kept = "".join(char for char in text.casefold() if char.isalnum() or char == " ")
+    return frozenset(kept.split())
+
+
+# How alike two messages' words must be to count as one message said twice, and how
+# many of a seat's recent messages a new one is held against. Measured on llama3.2:
+# six variants of "pass the onion to me, I'll get it in the pot" in one round, none
+# identical, every one of them the same sentence to the person reading it.
+_SAME_WORDS = 0.6
+_RECENTLY_SAID = 5
+
+
+def _said_already(words: frozenset[str], recent: list[frozenset[str]]) -> bool:
+    """Say whether a message reads as one of the seat's recent messages."""
+    if not words:
+        return True
+    for earlier in recent:
+        shared = len(words & earlier)
+        if shared and shared / len(words | earlier) >= _SAME_WORDS:
+            return True
+    return False
+
+
 class LLMController:
     """Drive one seat with an ``LLMAgent`` definition and the built provider.
 
@@ -179,6 +212,7 @@ class LLMController:
         thoughts: Thoughts | None = None,
         diagnostics: Diagnostics | None = None,
         seat_key: str = "",
+        label: str = "",
     ) -> None:
         self._agent = agent
         self._agent_version = agent_version
@@ -197,6 +231,11 @@ class LLMController:
         # held here rather than returned, because the scheduler decides *actions*:
         # a deadline and a fallback are about what a seat does, not what it says.
         self.pending_message: str | None = None
+        # The last few things it published, as words, so none is published again.
+        self._said: list[frozenset[str]] = []
+        # The choices the last reply planned beyond the one being carried out, in
+        # order. The episode takes them one at a time as each finishes.
+        self._planned: list[int] = []
         # What this seat says about itself while it runs, for a person watching. The
         # provider writes down the call and the reply, because every model call in
         # the platform goes through it; this writes down what only a seat knows --
@@ -209,7 +248,10 @@ class LLMController:
         # seats reads "agent.action 1" and says nothing at all. The seat key and
         # the agent id are carried as fields, where the records name them.
         self.seat_key = seat_key or agent_id
-        self.label = agent_version.agent_key or self.seat_key
+        # The composer names the seat when it knows that more than one plays this
+        # agent; alone, a controller cannot know, and two seats of one agent wrote
+        # every note under the same word.
+        self.label = label or agent_version.agent_key or self.seat_key
 
     async def decide(self, ctx: DecisionContext) -> int:
         """Build the prompt, call the model, and return the parsed action.
@@ -220,8 +262,10 @@ class LLMController:
         """
         modelcall_id = "modelcall_" + ctx.request.decision_id.split("_", 1)[1]
         reply = await self._ask(modelcall_id, why="decision")
-        action = self._agent.parse_reply(reply, self._env, self._agent_id)
-        if action is None:
+        plan = [
+            int(one) for one in self._agent.parse_plan(reply, self._env, self._agent_id)
+        ]
+        if not plan:
             # The one failure that looks exactly like a partner standing still. It
             # is written down as its own thing, because "the model answered and
             # nobody could read it" and "the model never answered" are two faults
@@ -233,14 +277,39 @@ class LLMController:
                 reply=reply,
             )
             raise ControllerDecodeMiss(f"could not read an action from: {reply!r}")
+        # What the model chose, under the name it chose it by, so the next prompt
+        # can say "last time you said X" and a person watching reads the same word.
+        # A position is a name that means nothing on its own: labelled from the
+        # environment's own list instead, the drawer reported two chefs choosing UP
+        # and DOWN, which is not something either of them can choose.
+        action, self._planned = plan[0], plan[1:]
+        named = self._decided(action)
+        self.history.chose(named)
         self.diagnostics.note(
             "agent.action",
             subject=self.label,
             modelcall_id=modelcall_id,
-            action=int(action),
-            action_name=self._named(int(action)),
+            action=action,
+            action_name=named or "",
+            then=[self._decided(one) or str(one) for one in self._planned],
         )
-        return int(action)
+        return action
+
+    def has_plan(self) -> bool:
+        """Return whether the last reply planned choices not yet carried out."""
+        return bool(self._planned)
+
+    def next_planned(self) -> int | None:
+        """Take the next choice the last reply planned, or None when it has none."""
+        if not self._planned:
+            return None
+        following = self._planned.pop(0)
+        self.history.chose(self._decided(following))
+        return following
+
+    def named(self, chosen: int) -> str | None:
+        """Return the study's name for one choice, for a note somebody reads."""
+        return self._decided(chosen)
 
     async def answer(self, modelcall_id: str) -> str | None:
         """Call the model for what it says alone, and return it.
@@ -258,20 +327,20 @@ class LLMController:
         await self._ask(modelcall_id, why="rest")
         return self.take_message()
 
-    def _named(self, action: int) -> str:
-        """Return the study's own name for one action, for a reader.
+    def _decided(self, chosen: int) -> str | None:
+        """Return the study's own name for what the model chose.
 
-        The study is asked only when somebody is watching: naming an action means
-        calling into the study's ``available_actions``, and a run nobody is reading
-        must not pay for a label nobody sees.
+        It reads ``decides_among`` and not ``available_actions``: what the model
+        chose is a job, a destination, a manoeuvre -- whatever the study offered it
+        -- and for an agent that decides one environment action the two lists are
+        the same one anyway. Unlike the label a note carries, this is read on every
+        decision whether or not anybody is watching, because the study reads it.
         """
-        if not self.diagnostics.watching:
-            return ""
         try:
-            names = self._agent.available_actions(self._env, self._agent_id)
+            names = self._agent.decides_among(self._env, self._agent_id)
         except Exception:
-            return ""
-        return names[action] if 0 <= action < len(names) else ""
+            return None
+        return str(names[chosen]) if 0 <= chosen < len(names) else None
 
     async def warm_up(self, modelcall_id: str, *, on: Any = None) -> bool:
         """Reach the model once before the game, and say whether it answered.
@@ -394,9 +463,15 @@ class LLMController:
         prompt = self._agent.get_prompt(
             self._env, self._agent_id, self.history, self.chat, self.thoughts
         )
+        # What the prompt was built over. Once the reply has landed these have
+        # been answered, and the next prompt can say so; a message that arrives
+        # while the call is in flight is not among them.
+        read = self.chat.last(len(self.chat))
         payload: dict[str, Any] = {"messages": [{"role": "user", "content": prompt}]}
         if self._agent.temperature is not None:
             payload["temperature"] = self._agent.temperature
+        if self._agent.reasoning is not None:
+            payload["reasoning"] = self._agent.reasoning
         # A keyless local agent resolves no secret, so the adapter receives none; a
         # hosted agent resolves its named credential through the injected resolver.
         resolve_secret = (
@@ -410,10 +485,12 @@ class LLMController:
             resolve_secret=resolve_secret,
         )
         self.results.append(result)
+        for message in read:
+            message.answered = True
         reply = _reply_text(result.output)
         thought = self._agent.reflect(reply, self._env, self._agent_id)
         if thought is not None:
-            self.thoughts.append(thought)
+            self.thoughts.append(thought, heard=len(read))
             self.diagnostics.note(
                 "agent.thought",
                 subject=self.label,
@@ -425,7 +502,18 @@ class LLMController:
         # really produced. A reply that says "going left" and then names no action
         # anybody can read has still said it, and the seat falls back on the action
         # alone. The two are judged apart, which is what NS-07 asks for.
-        self.pending_message = self._agent.say(reply, self._env, self._agent_id)
+        said = self._agent.say(reply, self._env, self._agent_id)
+        # A seat that says exactly what it said last time has said nothing new,
+        # and the other players have already read it. A model asked to keep or
+        # change a strategy restates it as often as it keeps it, and a transcript
+        # that holds the same sentence four times over is one nobody reads.
+        if said is not None:
+            words = _plain(said)
+            if _said_already(words, self._said):
+                said = None
+            else:
+                self._said = [*self._said[-(_RECENTLY_SAID - 1) :], words]
+        self.pending_message = said
         # Silence is written down as loudly as speech. A seat that says nothing looks
         # from the outside exactly like a seat that was never asked, and the whole
         # reason to watch a rest between rounds is to tell the two apart.

@@ -676,10 +676,13 @@ def test_a_server_run_example_hands_over_the_study_and_nothing_else() -> None:
             written.setdefault(str(path.relative_to(root)), set()).update(named)
 
     assert written, "no example builds an application at all"
+    # ``debug`` is a run mode, like ``require_launch``, and mounts nothing: the
+    # self-play kitchen turns its own drawer on because watching is what it is for.
+    ways_to_run = {"study", "require_launch", "debug"}
     beside_the_study = {
-        name: sorted(keywords - {"study", "require_launch"})
+        name: sorted(keywords - ways_to_run)
         for name, keywords in written.items()
-        if keywords - {"study", "require_launch"}
+        if keywords - ways_to_run
     }
     assert set(beside_the_study) == CARRY_A_BUNDLE, (
         "an example passes something beside its study: "

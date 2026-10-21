@@ -31,7 +31,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, TypeVar, cast
 
@@ -65,6 +65,7 @@ from mug.content import (
 )
 from mug.content.forms import read_answers, record_form_answers, recorded_answers
 from mug.content.plan import occurrence_id_for, spec_for
+from mug.content.players import Human
 from mug.content.service import RecordAnswers
 from mug.content.treatments import (
     AnswerLookup,
@@ -119,6 +120,7 @@ from mug.game.p2p_room_types import RoomEffect
 from mug.game.runtime import (
     EpisodeSummary,
     InputState,
+    hud_band,
     render_packet,
     run_episode,
     watched_state,
@@ -353,6 +355,9 @@ def _queue(session: Session, delivery: dict[str, Any]) -> None:
         # wrote a conversation, the record says "chat", and the screen that renders it
         # is asked for by name rather than inferred from a mode on a game.
         session.state["game_activity_key"] = delivery.get("activity_key")
+        icons = _icons_at(session)
+        if icons:
+            delivery = {**delivery, "icons": icons}
         session.deliver(delivery)
         session.state["run_game"] = True
         return
@@ -363,6 +368,9 @@ def _queue(session: Session, delivery: dict[str, Any]) -> None:
         mesh_manifest = session.state.get("mesh_manifest")
         if session.state.get("chat_mode"):
             delivery = {**delivery, "mode": "chat"}
+            icons = _icons_at(session)
+            if icons:
+                delivery = {**delivery, "icons": icons}
         elif manifest is not None:
             delivery = {**delivery, "mode": "browser", "manifest": manifest}
         elif isinstance(mesh_manifest, dict):
@@ -374,16 +382,37 @@ def _queue(session: Session, delivery: dict[str, Any]) -> None:
         if caption is not None:
             delivery = {**delivery, "caption": caption}
         size = _size_at(session)
+        if _hud_at(session):
+            # The status band is above the picture, so the canvas is taller by
+            # the band and the picture keeps every pixel the study asked for.
+            size, _band = hud_band(size)
         if size is not None:
             delivery = {**delivery, "size": list(size)}
         composed = _composed_chat(session)
         if composed is not None:
             delivery = {**delivery, "chat": composed}
+        if _watches_at(session):
+            # A watcher's screen says so, and says whether they may write: only
+            # when the study named its watchers is there a message box at all.
+            delivery = {
+                **delivery,
+                "plays": False,
+                "writes": _watchers_may_write(session),
+            }
     session.deliver(delivery)
     if kind == "game" and (
         session.state.get("chat_mode") or _browser_manifest(session) is None
     ):
         session.state["run_game"] = True
+
+
+def _watchers_may_write(session: Session) -> bool:
+    """Say whether the conversation beside this game lets a watcher write."""
+    key = session.state.get("game_activity_key")
+    if not isinstance(key, str):
+        return False
+    spec = _study_of(session).chats.get(key)
+    return spec is not None and getattr(spec, "watchers", None) is not None
 
 
 def _composed_chat(session: Session) -> dict[str, Any] | None:
@@ -402,7 +431,31 @@ def _composed_chat(session: Session) -> dict[str, Any] | None:
     if spec is None:
         return None
     placement = getattr(spec, "placement", "beside")
-    return {"placement": placement if isinstance(placement, str) else "beside"}
+    composed: dict[str, Any] = {
+        "placement": placement if isinstance(placement, str) else "beside"
+    }
+    icons = _icons_at(session)
+    if icons:
+        composed["icons"] = icons
+    return composed
+
+
+def _icons_at(session: Session) -> dict[str, str]:
+    """Return the pictures the conversation puts beside its speakers, by name.
+
+    The values are the names of declared assets and not addresses: the client
+    holds every declared picture by name already, so it looks each one up in the
+    same table the drawing uses.
+    """
+    key = session.state.get("game_activity_key")
+    if not isinstance(key, str):
+        return {}
+    study = _study_of(session)
+    spec = study.chats.get(key) or study.talks.get(key)
+    icons = cast("Mapping[Any, Any] | None", getattr(spec, "icons", None))
+    if not icons:
+        return {}
+    return {str(name): str(picture) for name, picture in icons.items()}
 
 
 def _countdown(session: Session) -> int:
@@ -509,6 +562,38 @@ def _caption_at(session: Session) -> str | None:
     if not isinstance(key, str):
         return None
     return _study_of(session).captions.get(key)
+
+
+def _watches_at(session: Session) -> bool:
+    """Say whether the participant only watches the game activity they are at.
+
+    A study can seat models and bots in every agent of an environment and give the
+    person none. That person's screen must not say "your keys play": nothing they
+    press reaches the game. The seating map is the study's own statement of who
+    plays, so it is read rather than inferred from who turns up. A game with no
+    seating map is played by the one person at it.
+    """
+    key = session.state.get("game_activity_key")
+    if not isinstance(key, str):
+        return False
+    seating = _study_of(session).seats.get(key)
+    if seating is None:
+        return False
+    return not any(isinstance(player, Human) for player in seating.values())
+
+
+def _hud_at(session: Session) -> bool:
+    """Say whether the game activity the session is at draws a status line."""
+    key = session.state.get("game_activity_key")
+    if not isinstance(key, str):
+        return False
+    activity = _study_of(session).game_activities.get(key)
+    return activity is not None and activity.hud is not None
+
+
+def _band_at(session: Session) -> float:
+    """Return the status band's share of the picture the session is at."""
+    return hud_band(_size_at(session))[1]
 
 
 def _size_at(session: Session) -> tuple[int, int] | None:
@@ -1929,9 +2014,11 @@ class _Seated:
 
     seat: RoomSeat
 
-    async def join(self, *, visit_id: str, activity_key: str | None) -> RoomSeat:
+    async def join(
+        self, *, visit_id: str, activity_key: str | None, watches: bool = False
+    ) -> RoomSeat:
         """Return the seat this connection already holds."""
-        del visit_id, activity_key
+        del visit_id, activity_key, watches
         return self.seat
 
 
@@ -2033,6 +2120,7 @@ def build_on_game(
             seat = await talk.join(
                 visit_id=visit_id if isinstance(visit_id, str) else "",
                 activity_key=activity_key if isinstance(activity_key, str) else None,
+                watches=_watches_at(session),
             )
             tape = _AnchorTape()
             seat.room.watch(tape.note)
@@ -3149,6 +3237,7 @@ async def _play_server(
             spec.human_seat_key,
             info.frame,
             spec.hud,
+            _band_at(session),
         )
         await websocket.send_json(
             {
@@ -3234,6 +3323,13 @@ def warming(
     participant's, and it is never awaited: a session must not wait on a model, and
     a study whose provider is unreachable must still serve the participant the rest
     of itself.
+
+    A warm-up **before each round** was tried for a cloud model, on the belief that
+    it went cold between rounds, and taken out again: measured directly, the cloud
+    answered in two seconds after 45 s idle, and the ten-second openings were the
+    session warm-up and the first decisions queueing together on a per-account
+    serialised service, in a harness that reached the game one second after the
+    session. Another call in front of the round only lengthened the queue.
     """
     done = False
 
@@ -3355,7 +3451,7 @@ def build_agent_on_game(
             seatings[key] = found
         return found
 
-    def _table(interaction_id: str, at: AgentGameSpec) -> _Table:
+    def _table(interaction_id: str, at: AgentGameSpec, session: Session) -> _Table:
         """Return the table for one interaction, seating it the first time."""
         table = tables.get(interaction_id)
         if table is None:
@@ -3364,6 +3460,7 @@ def build_agent_on_game(
                 size=len(at.human_seats),
                 render=at.render,
                 hud=at.hud,
+                band=_band_at(session),
                 diagnostics=diagnostics,
             )
             tables[interaction_id] = table
@@ -3398,7 +3495,7 @@ def build_agent_on_game(
         at = _spec_at(session)
         seating = _seating(session, at)
         if seating is None:
-            table = _table(gateway.new_id("interaction"), at)
+            table = _table(gateway.new_id("interaction"), at, session)
             seat = _seat_of(at, 0)
         else:
             place = await seating.join(
@@ -3406,7 +3503,7 @@ def build_agent_on_game(
                 activity_key=_activity_key(session),
                 principal=session.principal,
             )
-            table = _table(place.interaction_id, at)
+            table = _table(place.interaction_id, at, session)
             seat = _seat_of(at, place.index)
         captured = await _play_agents(
             websocket, session, at, gateway, store, on_bundle, table, seat
@@ -3462,6 +3559,7 @@ def build_agent_on_game(
                 if talk is not None
                 else gateway.new_id("interaction"),
                 at,
+                session,
             )
             seat = _seat_of(at, talk.seat_index if talk is not None else 0)
             try:
@@ -3514,7 +3612,11 @@ async def _seat_playing_room(
     chat = conversations.spec_at(session)
     if chat is None:
         return None
-    playing = [one.actor_id for one in spec.seats]
+    # The playing seats, and what a participant sees each of them called. The name
+    # travels with the actor because that is what a transcript of more than two
+    # needs: without it every message that is not the reader's own is labelled the
+    # same word, and a room of several reads as a room of one.
+    playing = {one.actor_id: one.name for one in spec.seats}
     matchmaker = conversations.at(
         session, spec.channel_key, playing, people=len(spec.human_seats) or None
     )
@@ -3524,13 +3626,14 @@ async def _seat_playing_room(
     seat = await matchmaker.join(
         visit_id=visit_id if isinstance(visit_id, str) else "",
         activity_key=_activity_key(session),
+        watches=_watches_at(session),
     )
     return _PlayingRoom(
         seat.room,
         seat=seat,
         matchmaker=matchmaker,
         channel_key=chat.channel_key,
-        seat_actor_ids=playing,
+        seat_actor_ids=tuple(playing),
         new_context=lambda aggregate_id: _agent_context(gateway, session, aggregate_id),
         new_id=gateway.new_id,
     )
@@ -3652,18 +3755,26 @@ class _PlayingRoom:
         def watch(message: ChatMessage) -> None:
             if message.channel_key != self._channel:
                 return
-            if message.author_actor_id in self._seats:
-                return  # a seat is not told its own words
+            # A seat's own words go on to the episode, which tells every seat but
+            # the author. Dropping them here for *every* seat was how two model
+            # chefs talked past each other for a whole round. What a seat says
+            # never **starts** a turn, though: only a person's words are answered
+            # in the rest, or two models would answer each other until the rest
+            # ended, one model call for every sentence either of them wrote.
+            from_seat = message.author_actor_id in self._seats
             said = Message(
                 sender=message.author_actor_id,
                 text=self._room.text_of(message.message_id),
+                label=_label_of(self._room, message.author_actor_id),
             )
             running = table.episode
             if running is not None:
                 table.diagnostics.note(
                     "chat.to_seats", subject=self._channel, where="round"
                 )
-                running.post_message(sender=said.sender, text=said.text)
+                running.post_message(
+                    sender=said.sender, text=said.text, label=said.label
+                )
                 return
             resting = table.rested
             if resting is None:
@@ -3674,7 +3785,8 @@ class _PlayingRoom:
                     "chat.to_seats", subject=self._channel, where="before-the-first"
                 )
                 for seat in spec.seats:
-                    table.memory.chat_of(seat.agent_id).append(said)
+                    if seat.actor_id != said.sender:
+                        table.memory.chat_of(seat.agent_id).append(said)
                 return
             table.diagnostics.note(
                 "chat.to_seats",
@@ -3682,8 +3794,9 @@ class _PlayingRoom:
                 where="rest",
                 already_answering=table.busy,
             )
-            resting.post_message(sender=said.sender, text=said.text)
-            table.answering(lambda: self.answered(resting))
+            resting.post_message(sender=said.sender, text=said.text, label=said.label)
+            if not from_seat:
+                table.answering(lambda: self.answered(resting))
 
         self._room.watch(watch)
 
@@ -3720,6 +3833,7 @@ class _PlayingRoom:
                     Message(
                         sender=message.author_actor_id,
                         text=self._room.text_of(message.message_id),
+                        label=_label_of(self._room, message.author_actor_id),
                     )
                 )
 
@@ -3746,6 +3860,14 @@ class _PlayingRoom:
         while True:
             await self.publish(episode)
             await asyncio.sleep(_SAY_INTERVAL)
+
+
+def _label_of(room: ChatRoom, actor_id: str) -> str | None:
+    """Return the study's word for a watcher who wrote, or nothing for a player."""
+    member = room.member(actor_id)
+    if member is None or not member.watches:
+        return None
+    return member.name or "watcher"
 
 
 # How often the publisher drains what the playing seats said. It is a latency, not
@@ -3826,12 +3948,15 @@ class _Table:
         size: int,
         render: RenderFn | None = None,
         hud: HudFn | None = None,
+        band: float = 0.0,
         diagnostics: Diagnostics | None = None,
     ) -> None:
         self.interaction_id = interaction_id
         self.size = size
         self.render = render
         self.hud = hud
+        # The status band's share of the picture, from the study's size.
+        self.band = band
         # Where this table's seats say what they were asked and what came back. It
         # belongs to the table for the same reason the run does: the rounds of one
         # activity are one table's rounds, whichever connection claims each.
@@ -4006,6 +4131,7 @@ class _Table:
                 watcher.seat_key or _SEAT_KEY,
                 frame,
                 self.hud,
+                self.band,
             )
             try:
                 await watcher.send(
@@ -4731,6 +4857,8 @@ class _ChatWait:
     activity_key: str | None
     principal: PrincipalRef
     future: asyncio.Future[RoomSeat]
+    # Whether this connection only watches the game beside the conversation.
+    watches: bool = False
 
 
 class ChatMatchmaker:
@@ -4758,7 +4886,7 @@ class ChatMatchmaker:
         study_version: StudyVersionRef | None = None,
         game_channel: str | None = None,
         conversation_key: str | None = None,
-        players: Sequence[str] = (),
+        players: Mapping[str, str] | None = None,
         participants: int | None = None,
     ) -> None:
         self._gateway = gateway
@@ -4768,7 +4896,7 @@ class ChatMatchmaker:
         # The actors that play this activity's game. They are members of the
         # conversation too, so a seat that plays and talks is one member of one
         # interaction rather than two things that happen to share an id.
-        self._players = tuple(players)
+        self._players = dict(players or {})
         # The channels of one composed activity: the game beside the conversation,
         # in one interaction. They are not ordered the same way, so each says which
         # it is. A conversation the author placed on several activities names one
@@ -4838,8 +4966,16 @@ class ChatMatchmaker:
         """Return one room's participant seat keys, in the cast's own order."""
         return self._orders.get(interaction_id, ())
 
-    async def join(self, *, visit_id: str, activity_key: str | None) -> RoomSeat:
-        """Wait for a room and return this connection's seat in it."""
+    async def join(
+        self, *, visit_id: str, activity_key: str | None, watches: bool = False
+    ) -> RoomSeat:
+        """Wait for a room and return this connection's seat in it.
+
+        ``watches`` says this connection has no seat in the game beside the room.
+        Its member is marked so, and named with the study's word for a watcher,
+        which is what the seats and the other participants are told when it
+        writes.
+        """
         async with self._lock:
             seated = self._seats.get(visit_id)
             if seated is not None:
@@ -4854,6 +4990,7 @@ class ChatMatchmaker:
                 activity_key=activity_key,
                 principal=_service_principal(self._gateway),
                 future=future,
+                watches=watches,
             )
             result = self._formation.poll()
             if result.status == "formed":
@@ -4868,12 +5005,7 @@ class ChatMatchmaker:
         member = seat.room.member(seat.actor_id)
         if member is not None:
             member.lease = fenced
-        renewed = RoomSeat(
-            room=seat.room,
-            actor_id=seat.actor_id,
-            seat_key=seat.seat_key,
-            lease=fenced,
-        )
+        renewed = replace(seat, lease=fenced)
         self._seats[visit_id] = renewed
         return renewed
 
@@ -4905,6 +5037,8 @@ class ChatMatchmaker:
                     actor_id=actor_id,
                     channels=_seat_channels(self._spec, seat_key),
                     kind="participant",
+                    name=(self._spec.watchers or "") if wait.watches else "",
+                    watches=wait.watches,
                     lease=leases.get(actor_id),
                 )
             )
@@ -4925,13 +5059,14 @@ class ChatMatchmaker:
                     kind="model",
                 )
             )
-        for actor_id in self._players:
+        for actor_id, called in self._players.items():
             if room.member(actor_id) is None:
                 room.add_member(
                     RoomMember(
                         actor_id=actor_id,
                         channels=(self._spec.channel_key,),
                         kind="model",
+                        name=called,
                     )
                 )
         await self._record_open(result, room, members)
@@ -5304,15 +5439,16 @@ class Conversations:
         self,
         session: Session,
         game_channel: str,
-        players: Sequence[str] = (),
+        players: Mapping[str, str] | None = None,
         people: int | None = None,
     ) -> ChatMatchmaker | None:
         """Return where this activity's room forms, or None when it has no chat.
 
-        ``players`` are the actors that play this activity's game. They join the
-        conversation as model members **before** the room records who was in it, so
-        a seat that plays and talks is written down as a member of both channels
-        rather than added afterwards and never recorded.
+        ``players`` are the actors that play this activity's game, and what a
+        participant sees each of them called. They join the conversation as model
+        members **before** the room records who was in it, so a seat that plays and
+        talks is written down as a member of both channels rather than added
+        afterwards and never recorded.
 
         ``people`` is how many human seats the game has. It decides the size of the
         room, because the room and the environment seat the same people and two

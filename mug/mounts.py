@@ -333,6 +333,8 @@ _WRITTEN_ON_CHAT = frozenset(
         "max_messages",
         "placement",
         "elicit_preference",
+        "watchers",
+        "icons",
     }
 )
 
@@ -361,6 +363,8 @@ def chat_for(talk: Conversation, *, derived_id: DeriveId) -> ChatSpec:
             max_messages=talk.max_messages,
             placement=talk.placement,
             elicit_preference=talk.elicit,
+            watchers=talk.watchers,
+            icons=talk.icons,
             **dict(talk.settings),
         ),
         derived_id,

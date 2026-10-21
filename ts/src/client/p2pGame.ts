@@ -27,6 +27,10 @@ import { Renderer, SurfaceCommand } from './renderer.js';
 
 const PYODIDE_VERSION = 'v0.26.2';
 
+// How often a peer repeats its ready mark while it waits for the others. Well
+// under a frame, so the agreement costs less than one frame of skew.
+const READY_REPEAT_MS = 20;
+
 // The Python the browser runs after the shipped platform modules and the study
 // bundle. It holds the driver on the Python side, so the JavaScript loop passes
 // only plain values across the boundary and no live proxy is juggled per frame.
@@ -49,6 +53,18 @@ def _mug_mesh_receive(remote, text):
 
 def _mug_mesh_tick(action):
     return _mug_driver.tick(int(action))
+
+
+def _mug_mesh_ready_mark():
+    return _mug_driver.ready_mark()
+
+
+def _mug_mesh_peers_started():
+    return _mug_driver.peers_started()
+
+
+def _mug_mesh_linger():
+    return _mug_driver.linger()
 
 
 def _mug_mesh_ready():
@@ -109,7 +125,13 @@ export interface MeshManifest {
 /** The booted mesh driver, as this file drives it. */
 export interface MeshDriver {
   receive(remoteHandle: string, text: string): void;
+  /** The text that tells every peer this engine is booted. */
+  readyMark(): string;
+  /** Whether every other peer has been heard since the boot. */
+  peersStarted(): boolean;
   tick(action: number): string[];
+  /** The tail to keep repeating after this peer's own barrier has closed. */
+  linger(): string[];
   readyToFinalize(): boolean;
   finalize(): void;
   frameHashes(): string[];
@@ -266,6 +288,9 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
   // about the participant's run, and the only way anything outside the engine can
   // tell a mesh that corrected itself from one that never had to.
   let corrections = 0;
+  // Set once the room has said how it ended, or the server is gone. It ends the
+  // wait for the other peers to start, and the repeating of the tail after.
+  let settled = false;
   let resolveRun: (result: MeshRunResult) => void;
   let rejectRun: (error: Error) => void;
   const finished = new Promise<MeshRunResult>((resolve, reject) => {
@@ -300,6 +325,26 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
     const interval = manifest.fps > 0 ? 1000 / manifest.fps : 0;
     const catchUp = config.maxCatchUpFrames ?? 8;
     const grace = config.barrierGraceFrames ?? Math.max(120, manifest.max_steps);
+
+    // The start the server released says every peer is about to boot; it says
+    // nothing about when each one finishes. Two browsers measured 360 ms apart
+    // then ran five frames apart for the whole episode, and the early one rolled
+    // back on every key change the late one made. So the peers agree to start
+    // over the data channel, after the boot: each repeats its mark until it has
+    // heard every other, and plays frame zero only then. The room's own deadline
+    // bounds the wait -- a peer that never boots is abandoned by the server.
+    status('waiting for the other players to start...');
+    const mark = driver.readyMark();
+    while (!driver.peersStarted()) {
+      if (settled) {
+        throw new Error('the peer game stopped before it started');
+      }
+      for (const channel of channels) {
+        channel.send(mark);
+      }
+      await sleep(READY_REPEAT_MS);
+    }
+    status('the peer game is running');
     let due = now();
 
     for (let frame = 0; ; frame += 1) {
@@ -366,6 +411,36 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
     corrections = result.rollbackCount;
     config.onFinished?.(result);
     resolveRun(result);
+    await linger(driver, channels, interval, grace);
+  }
+
+  // Keep repeating the tail until the room says how the episode ended. This
+  // peer's barrier is closed; its partner's may not be. A peer that has heard
+  // everything it needs cannot know what the others still miss, and a finished
+  // peer that fell silent left its partner waiting for a lost last input until
+  // the room gave up on both of them. It repeats for as many frames as a
+  // partner waits before giving up on the barrier, so nothing here outlives
+  // the peer it is repeating to.
+  async function linger(
+    driver: MeshDriver,
+    channels: readonly MeshDataChannel[],
+    interval: number,
+    frames: number,
+  ): Promise<void> {
+    const { sleep } = config;
+    for (let repeated = 0; repeated < frames && !settled; repeated += 1) {
+      try {
+        for (const text of driver.linger()) {
+          for (const channel of channels) {
+            channel.send(text);
+          }
+        }
+      } catch {
+        // The channels are gone, so there is nobody left to repeat to.
+        return;
+      }
+      await sleep(interval > 0 ? interval : READY_REPEAT_MS);
+    }
   }
 
   function fail(error: Error): void {
@@ -392,10 +467,12 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
       );
     },
     onMeshAbort: (abort: P2PMeshAbort): void => {
+      settled = true;
       status('the peer game stopped: ' + abort.reason);
       rejectRun(new Error('the peer mesh aborted: ' + abort.reason));
     },
     onMeshFinish: (finish: P2PMeshFinish): void => {
+      settled = true;
       status(
         'the peer game finished (' +
           String(finish.frame_count) +
@@ -405,6 +482,7 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
       );
     },
     onConnectionLost: (): void => {
+      settled = true;
       rejectRun(new Error('the connection to the server was lost'));
     },
     finished,
@@ -479,6 +557,12 @@ export async function preloadMeshRuntime(
         receive: call<(remote: string, text: string) => void>('_mug_mesh_receive'),
         tick: (action: number): string[] =>
           call<(action: number) => PyProxy>('_mug_mesh_tick')(action).toJs({
+            create_proxies: false,
+          }) as string[],
+        readyMark: call<() => string>('_mug_mesh_ready_mark'),
+        peersStarted: call<() => boolean>('_mug_mesh_peers_started'),
+        linger: (): string[] =>
+          call<() => PyProxy>('_mug_mesh_linger')().toJs({
             create_proxies: false,
           }) as string[],
         readyToFinalize: call<() => boolean>('_mug_mesh_ready'),

@@ -25,11 +25,11 @@ collecting observer, with no socket and no real clock.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple, Protocol
 
 from mug.game.env import NO_INFO, StepResult
+from mug.game.pacing import Pacer
 from mug.game.seams import (
     Clock,
     SeatActionSource,
@@ -188,6 +188,8 @@ async def run_multiseat_episode(
     transitions: list[GameTransition] = []
     trajectory: list[TrajectoryFrame] = []
     frame = 0
+    # Paced against a schedule, not by a sleep after the work: see ``Pacer``.
+    pacer = Pacer(fps)
     solved = False
     while frame < max_steps:
         actions = {
@@ -234,8 +236,7 @@ async def run_multiseat_episode(
             break
         if result.truncated:
             break
-        if fps > 0:
-            await asyncio.sleep(1 / fps)
+        await pacer.wait()
 
     boundary = _boundary(
         result, episode_id=episode_id, interaction_id=interaction_id, frame=frame

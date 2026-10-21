@@ -68,18 +68,22 @@ _FACING = {MOVE_RIGHT: 0, MOVE_DOWN: 1, MOVE_LEFT: 2, MOVE_UP: 3}
 _POT_HOLDS = 3
 
 
-def _free(env: Any, cell: tuple[int, int]) -> bool:
+def _free(env: Any, cell: tuple[int, int], *, past_chefs: bool = False) -> bool:
     """Return whether a chef can stand on one square.
 
-    A counter, a pot, a stack, and the other chef all block the way. A partner that
-    did not check would walk into the person it works with and stay there, which is
-    what a study sees as a partner that stopped helping.
+    A counter, a pot and a stack block the way for good. The other chef blocks it
+    only for **this frame**, and which of those is meant depends on the question:
+    stepping into the square the other chef stands in is a partner that walks into
+    the person it works with and stays there, but reporting a station as out of
+    reach because somebody is standing in the doorway is a lie -- they move.
     """
     row, column = cell
     if not (0 <= row < env.grid.height and 0 <= column < env.grid.width):
         return False
     if env.grid.get(row, column) is not None:
         return False
+    if past_chefs:
+        return True
     return all(
         (int(chef.pos[0]), int(chef.pos[1])) != cell
         for chef in env.grid.grid_agents.values()
@@ -94,13 +98,21 @@ def _neighbours(cell: tuple[int, int]) -> list[tuple[tuple[int, int], int]]:
     ]
 
 
-def _routes(env: Any, start: tuple[int, int]) -> dict[tuple[int, int], tuple[int, int]]:
+def routes(
+    env: Any, start: tuple[int, int], *, past_chefs: bool = False
+) -> dict[tuple[int, int], tuple[int, int]]:
     """Return, for every square the chef can walk to, the first move and the cost.
 
     A kitchen is small and full of counters, so the way to a job is often not the
     way the crow flies. Walking the whole floor once a frame is cheap here and it is
     what makes the difference between a partner that works and one that presses
     itself against a counter for the rest of the round.
+
+    ``past_chefs`` walks through the other chef. It is wrong for the **next move**,
+    which must not step into somebody, and right for "can this be reached at all",
+    which is what a description of the kitchen answers: a partner told it could not
+    reach the plate rack because its teammate was in the doorway would stop serving
+    for as long as they stood there.
     """
     found: dict[tuple[int, int], tuple[int, int]] = {}
     queue = [(start, 0, -1)]
@@ -108,7 +120,7 @@ def _routes(env: Any, start: tuple[int, int]) -> dict[tuple[int, int], tuple[int
     while queue:
         cell, cost, first = queue.pop(0)
         for beside, move in _neighbours(cell):
-            if beside in seen or not _free(env, beside):
+            if beside in seen or not _free(env, beside, past_chefs=past_chefs):
                 continue
             seen.add(beside)
             opening = move if first < 0 else first
@@ -182,19 +194,57 @@ class Chef:
 
         return self._walk(env, here, jobs)
 
+    def go(self, env: Any, chef: Any, squares: list[tuple[int, int]]) -> int | None:
+        """Return one move towards standing **on** a square, or None once there.
+
+        A role that has nothing to use waits out of the way: on the neutral
+        square itself, not beside anything.
+        """
+        if not squares:
+            return None
+        here = (int(chef.pos[0]), int(chef.pos[1]))
+        if here in squares:
+            return None
+        found = routes(env, here)
+        best: tuple[int, int] | None = None
+        for square in squares:
+            reached = found.get(square)
+            if reached is None or reached[1] > self._reach:
+                continue
+            if best is None or reached[1] < best[1]:
+                best = reached
+        return None if best is None else best[0]
+
+    def beside(self, env: Any, chef: Any, jobs: list[tuple[int, int]]) -> int | None:
+        """Return one move towards standing beside a job, or None once there.
+
+        It is ``towards`` without the using: a plater waits beside the pot with
+        its plate until the soup is ready, and using the pot before then is not
+        what a plater does.
+        """
+        if not jobs:
+            return None
+        here = (int(chef.pos[0]), int(chef.pos[1]))
+        for job in jobs:
+            for near, _move in _neighbours(here):
+                if near == job:
+                    return None
+        move = self._walk(env, here, jobs)
+        return None if move == NOOP else move
+
     def _walk(
         self, env: Any, here: tuple[int, int], jobs: list[tuple[int, int]]
     ) -> int:
         """Return the first move of the shortest walk to a square beside a job."""
-        routes = _routes(env, here)
+        found = routes(env, here)
         best: tuple[int, int] | None = None
         for job in jobs:
             for beside, _move in _neighbours(job):
-                found = routes.get(beside)
-                if found is None or found[1] > self._reach:
+                reached = found.get(beside)
+                if reached is None or reached[1] > self._reach:
                     continue
-                if best is None or found[1] < best[1]:
-                    best = found
+                if best is None or reached[1] < best[1]:
+                    best = reached
         return NOOP if best is None else best[0]
 
     def recipe(self, env: Any, chef: Any) -> list[tuple[int, int]]:
@@ -276,9 +326,7 @@ def _planning(reach: int, *, fetches: bool, decide_every: int) -> HeuristicContr
     )
 
 
-def scripted_chef(
-    *, decide_every: int = PARTNER_DECIDES_EVERY
-) -> HeuristicController:
+def scripted_chef(*, decide_every: int = PARTNER_DECIDES_EVERY) -> HeuristicController:
     """Return the partner that works the whole kitchen.
 
     It fetches, it cooks, and it delivers, so it can run the kitchen on its own.
@@ -291,9 +339,7 @@ def scripted_chef(
     return _planning(99, fetches=True, decide_every=decide_every)
 
 
-def station_keeper(
-    *, decide_every: int = PARTNER_DECIDES_EVERY
-) -> HeuristicController:
+def station_keeper(*, decide_every: int = PARTNER_DECIDES_EVERY) -> HeuristicController:
     """Return the partner that stays near the pot and waits for work to arrive.
 
     It carries what it is given: an onion into the pot, a soup to the serving
@@ -377,6 +423,7 @@ __all__ = [
     "MODEL_PATH",
     "Chef",
     "exported_partner",
+    "routes",
     "scripted_chef",
     "station_keeper",
     "the_kitchen",

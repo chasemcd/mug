@@ -29,11 +29,19 @@ const KEEP = 400;
 
 // The fields that are long enough to want their own box: a prompt, a reply, a
 // carried thought. Everything else reads on one line.
-const LONG = new Set(["payload", "output", "reply", "prompt", "thought", "text"]);
+const LONG = new Set([
+  "payload",
+  "output",
+  "reply",
+  "prompt",
+  "thought",
+  "text",
+  "input",
+]);
 
 // The families a reader filters by. "everything" is not a family; it is the
 // absence of a filter, which is the state the drawer opens in.
-const FAMILIES = ["model", "agent", "round", "chat"];
+const FAMILIES = ["model", "agent", "round", "chat", "generation"];
 
 // What a fault looks like. These are coloured apart, because the whole reason to
 // open this panel is usually that one of them happened.
@@ -43,6 +51,7 @@ const BAD = new Set([
   "agent.unreadable",
   "agent.fallback",
   "round.failed",
+  "generation.missing",
 ]);
 
 // Turn one note's field into the text a person reads. A value that is not already
@@ -91,6 +100,16 @@ export function startDebug(host) {
   head.appendChild(line);
   head.appendChild(kinds);
 
+  // Who is shown: one button a seat, made as the seats are first heard from. A
+  // table of two models writes two interleaved streams, and the question a reader
+  // brings is almost always about one chef: what was it asked, what did it answer,
+  // what did it do. Empty means everybody.
+  const whos = el("div", "debug__kinds");
+  whos.dataset.testid = "debug-whos";
+  head.appendChild(whos);
+  const following = new Set();
+  const known = new Set();
+
   const list = el("div", "debug__notes");
   list.dataset.testid = "debug-notes";
   drawer.appendChild(head);
@@ -101,6 +120,28 @@ export function startDebug(host) {
   // Which families are shown. Empty means every one of them, so the drawer opens
   // showing everything and a reader narrows from there.
   const showing = new Set();
+
+  function refilter() {
+    for (const note of list.children) {
+      note.hidden = !shown(note.dataset.family, note.dataset.who);
+    }
+  }
+
+  function meet(who) {
+    if (!who || known.has(who)) return;
+    known.add(who);
+    const button = el("button", "debug__kind", who);
+    button.type = "button";
+    button.dataset.who = who;
+    button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => {
+      if (following.has(who)) following.delete(who);
+      else following.add(who);
+      button.setAttribute("aria-pressed", String(following.has(who)));
+      refilter();
+    });
+    whos.appendChild(button);
+  }
   for (const family of FAMILIES) {
     const button = el("button", "debug__kind", family);
     button.type = "button";
@@ -110,15 +151,15 @@ export function startDebug(host) {
       if (showing.has(family)) showing.delete(family);
       else showing.add(family);
       button.setAttribute("aria-pressed", String(showing.has(family)));
-      for (const note of list.children) {
-        note.hidden = !shown(note.dataset.family);
-      }
+      refilter();
     });
     kinds.appendChild(button);
   }
 
-  function shown(family) {
-    return showing.size === 0 || showing.has(family);
+  function shown(family, who) {
+    const kind = showing.size === 0 || showing.has(family);
+    const one = following.size === 0 || following.has(who ?? "");
+    return kind && one;
   }
 
   function open(on) {
@@ -141,8 +182,10 @@ export function startDebug(host) {
     const row = el("div", "debug__note");
     row.dataset.family = family;
     row.dataset.kind = note.kind;
+    row.dataset.who = note.subject ?? "";
+    meet(note.subject);
     if (BAD.has(note.kind)) row.dataset.bad = "true";
-    row.hidden = !shown(family);
+    row.hidden = !shown(family, note.subject ?? "");
 
     const top = el("p", "debug__field");
     top.appendChild(el("span", "debug__when", `${note.at.slice(11, 23)} `));
@@ -154,8 +197,14 @@ export function startDebug(host) {
 
     for (const [name, value] of Object.entries(note.fields ?? {})) {
       if (value === null && name !== "text") continue;
+      // A reply is its lines, read as the study reads them, not the JSON around
+      // them; a prompt is the messages the provider was sent.
       const words =
-        name === "payload" ? (prompt(value) ?? readable(value)) : readable(value);
+        name === "payload"
+          ? (prompt(value) ?? readable(value))
+          : name === "output" && value && typeof value.text === "string"
+            ? value.text
+            : readable(value);
       if (LONG.has(name) || words.length > 80) {
         row.appendChild(el("p", "debug__name", name));
         row.appendChild(el("pre", "debug__long", words));

@@ -40,6 +40,7 @@ from typing import Any, cast
 
 from mug.agents.runtime import AgentIds, compile_agent
 from mug.authoring import LLMAgent
+from mug.diagnostics import Diagnostics, NullDiagnostics
 from mug.kernel import ArtifactRef, CommandTypeRef, DataHandlingRef, TypedObject
 from mug.kernel import compute_digest as _digest
 from mug.providers import (
@@ -190,6 +191,7 @@ async def record_generations(
     new_context: NewContext,
     new_id: NewId,
     now: Callable[[], datetime],
+    diagnostics: Diagnostics | None = None,
 ) -> dict[str, RecordedGeneration]:
     """Record every model's generation for one input, and return them by key.
 
@@ -198,7 +200,13 @@ async def record_generations(
     restart costs nothing. A call that errors or is refused records no generation:
     the option then has no candidate behind it, and the comparison that names it
     declines to run rather than compare an answer against a gap.
+
+    The job writes notes as it goes (``mug.diagnostics``), because it runs once and
+    keeps what it made: a start that found its candidates on disk and a start whose
+    provider never answered look the same from outside, and an option that ended
+    with no candidate is a gap that says nothing about itself.
     """
+    watch = diagnostics or NullDiagnostics()
     recorded: dict[str, RecordedGeneration] = {}
     version = input_digest_of(spec.input)
     for key, model in spec.models.items():
@@ -206,7 +214,20 @@ async def record_generations(
         existing = recorded_generation(store, generation_id)
         if existing is not None:
             recorded[key] = existing
+            watch.note(
+                "generation.found",
+                key,
+                generation_id=generation_id,
+                input_digest=version,
+            )
             continue
+        watch.note(
+            "generation.asks",
+            key,
+            generation_id=generation_id,
+            input_digest=version,
+            input=spec.input,
+        )
         made = await _record_one(
             key,
             model,
@@ -219,9 +240,24 @@ async def record_generations(
             new_context=new_context,
             new_id=new_id,
             now=now,
+            diagnostics=watch,
         )
-        if made is not None:
-            recorded[key] = made
+        if made is None:
+            watch.note(
+                "generation.missing",
+                key,
+                generation_id=generation_id,
+                input_digest=version,
+            )
+            continue
+        recorded[key] = made
+        watch.note(
+            "generation.recorded",
+            key,
+            generation_id=generation_id,
+            modelcall_id=made.modelcall_id,
+            visible=made.visible.artifact_id,
+        )
     return recorded
 
 
@@ -238,6 +274,7 @@ async def _record_one(
     new_context: NewContext,
     new_id: NewId,
     now: Callable[[], datetime],
+    diagnostics: Diagnostics | None = None,
 ) -> RecordedGeneration | None:
     """Run one model once, write its four artifacts, and commit its record."""
     modelcall_id = derive("modelcall", f"generation:{key}:{input_digest}")
@@ -255,6 +292,7 @@ async def _record_one(
         adapter=model.adapter,
         now=now,
         new_generation_id=lambda: new_id("generation"),
+        diagnostics=diagnostics,
     )
     result = await provider.invoke(
         modelcall_id=modelcall_id,

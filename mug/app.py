@@ -967,7 +967,7 @@ def build_study_app(
     generations: Mapping[str, RecordedGeneration] = (
         {}
         if generate is None
-        else _run_once(_record_generations(generate, gateway, store))
+        else _run_once(_record_generations(generate, gateway, store, watch))
     )
     app.state.generations = generations
     app.state.launch_ticket = launch_ticket
@@ -1233,7 +1233,10 @@ async def _stage_study_assets(
 
 
 async def _record_generations(
-    generate: GenerationSet, gateway: Gateway, store: Store
+    generate: GenerationSet,
+    gateway: Gateway,
+    store: Store,
+    diagnostics: Diagnostics,
 ) -> dict[str, RecordedGeneration]:
     """Record the study's candidate generations once, before anyone connects.
 
@@ -1250,6 +1253,7 @@ async def _record_generations(
         new_context=lambda aggregate_id: _generation_context(gateway, aggregate_id),
         new_id=gateway.new_id,
         now=gateway.clock,
+        diagnostics=diagnostics,
     )
 
 

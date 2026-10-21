@@ -189,9 +189,7 @@ def assert_parity(drivers: Mapping[str, MeshDriver]) -> list[str]:
     reference = min(hashes)
     for handle, values in hashes.items():
         assert values == hashes[reference], f"peer {handle} diverged from {reference}"
-    payloads = {
-        handle: driver.capture_payload() for handle, driver in drivers.items()
-    }
+    payloads = {handle: driver.capture_payload() for handle, driver in drivers.items()}
     for handle, payload in payloads.items():
         assert payload == payloads[reference], f"peer {handle} reported another run"
     assert hashes[reference], "the mesh recorded no frames"
@@ -225,9 +223,7 @@ def test_two_peers_agree_on_one_trajectory_over_a_clean_link() -> None:
 def test_the_input_delay_absorbs_a_short_round_trip() -> None:
     """A round trip inside the input delay costs no rollback."""
     handles, scripts = _two()
-    drivers = run_browser_mesh(
-        handles=handles, scripts=scripts, link=Link(latency=2)
-    )
+    drivers = run_browser_mesh(handles=handles, scripts=scripts, link=Link(latency=2))
 
     assert_parity(drivers)
     assert all(driver.rollback_count() == 0 for driver in drivers.values())
@@ -318,9 +314,7 @@ def test_three_peers_agree_under_latency() -> None:
     """A three-peer full mesh reaches one trajectory as a two-peer mesh does."""
     handles = (_handle(1), _handle(2), _handle(3))
     scripts = {handle: _script(index) for index, handle in enumerate(handles)}
-    drivers = run_browser_mesh(
-        handles=handles, scripts=scripts, link=Link(latency=5)
-    )
+    drivers = run_browser_mesh(handles=handles, scripts=scripts, link=Link(latency=5))
 
     assert_parity(drivers)
 
@@ -346,6 +340,92 @@ def test_peers_that_end_apart_close_on_the_minimum_end_frame() -> None:
         assert set(boundary["peer_end_frames"]) == set(handles)
 
 
+# -- the start agreement and the tail --------------------------------------------
+
+
+def test_frame_zero_waits_until_every_peer_has_been_heard() -> None:
+    """A peer plays nothing until every other peer has said it booted.
+
+    The server's start says every peer is about to boot, not that it has. Two
+    browsers measured 360 ms apart ran five frames apart for the whole episode
+    and one of them rolled back on every key change over a link that lost
+    nothing. A ready mark, or an input -- which proves the same thing -- is what
+    lets frame zero go.
+    """
+    handles, _scripts = _two()
+    left, right = handles
+    drivers = build_drivers(handles)
+    assert not drivers[left].peers_started(), "a peer started before hearing anyone"
+
+    # A ready mark names its own sender and nothing else.
+    mark = json.loads(drivers[right].ready_mark())
+    assert mark == {"kind": "ready", "sender": right}
+
+    drivers[left].receive(right, drivers[right].ready_mark())
+    assert drivers[left].peers_started()
+
+    # An input proves the same thing, for the peer whose every mark was lost.
+    fresh = build_drivers(handles)
+    for text in fresh[right].tick(0):
+        fresh[left].receive(right, text)
+    assert fresh[left].peers_started()
+    # The mark said nothing to the engine: the first frame is still frame zero.
+    assert fresh[left].frame_count() == 0
+
+
+def test_a_finished_peer_keeps_repeating_its_tail_until_the_room_closes() -> None:
+    """The peer whose barrier closed first still speaks for the one still waiting.
+
+    ``tick`` repeats the tail only while it is called, and a peer stops calling it
+    the moment its own barrier is ready. Over a link losing one packet in four, the
+    finished peer fell silent and its partner waited for a last input that never
+    came again until the room gave up on both. ``linger`` is what it says instead.
+    """
+    handles, scripts = _two()
+    left, right = handles
+    spec = BrowserMeshSpec(
+        channel_key="tandem",
+        source_bundle=tandem_mesh_spec().source_bundle,
+        action_bindings={},
+        max_steps=10,
+        input_delay=1,
+    )
+    drivers = build_drivers(handles, spec=spec)
+    lost_from = 7
+
+    def play(sender: str, tick: int) -> None:
+        script = scripts.get(sender, ())
+        action = script[tick] if tick < len(script) else 0
+        receiver = right if sender == left else left
+        for text in drivers[sender].tick(action):
+            # The left peer's tail never reaches the right one, and the left peer
+            # goes quiet as soon as it has everything *it* needs.
+            if sender == left and tick >= lost_from:
+                continue
+            drivers[receiver].receive(sender, text)
+
+    for tick in range(60):
+        if not drivers[left].ready_to_finalize():
+            play(left, tick)
+        play(right, tick)
+    assert drivers[left].ready_to_finalize(), "the left peer never closed its own"
+    assert not drivers[right].ready_to_finalize(), (
+        "the right peer closed its barrier over inputs it was never sent, so this "
+        "test is not exercising a lost tail"
+    )
+
+    # What the finished peer says while it waits for the room to close.
+    for text in drivers[left].linger():
+        drivers[right].receive(left, text)
+    drivers[right].tick(0)
+    assert drivers[right].ready_to_finalize(), (
+        "the repeated tail did not let the waiting peer confirm its last frames"
+    )
+    for driver in drivers.values():
+        driver.finalize()
+    assert_parity(drivers)
+
+
 def test_a_terminal_environment_closes_the_barrier_as_terminal() -> None:
     """A replica that reports termination gives the boundary its terminal kind."""
     handles, scripts = _two()
@@ -369,9 +449,7 @@ def test_a_terminal_environment_closes_the_barrier_as_terminal() -> None:
 def test_the_reported_trajectory_verifies_against_the_server_verifier() -> None:
     """Each peer derives the digest the server re-derives from the payload."""
     handles, scripts = _two()
-    drivers = run_browser_mesh(
-        handles=handles, scripts=scripts, link=Link(latency=7)
-    )
+    drivers = run_browser_mesh(handles=handles, scripts=scripts, link=Link(latency=7))
 
     digests: set[str] = set()
     for driver in drivers.values():

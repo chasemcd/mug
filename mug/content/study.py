@@ -198,6 +198,10 @@ class Step:
     # Opaque here for the same reason the game specification is -- what a seat needs
     # to run lives well above the study.
     seats: Any = None
+    # The pictures a multi-seat game declares. A single-seat game carries its own
+    # on ``plays``; a multi-seat one has no ``plays``, and what it declared used
+    # to be dropped with nothing said.
+    assets: tuple[Asset, ...] = ()
 
     def field(self, field_key: str) -> FieldRef:
         """Return a pointer to one of this form's fields.
@@ -526,6 +530,7 @@ def Game(
             size=size,
             chat=talk,
             seats=seating,
+            assets=tuple(assets),
         )
     plays = GameActivity(
         key=key,
@@ -597,6 +602,8 @@ class Conversation:
     max_messages: int = 20
     placement: Literal["beside", "below", "drawer"] = "beside"
     elicit: Any = None
+    watchers: str | None = None
+    icons: Mapping[str, str] | None = None
     settings: Mapping[str, Any] = field(default_factory=_no_settings)
 
 
@@ -608,6 +615,8 @@ def Chat(
     max_messages: int = 20,
     placement: Literal["beside", "below", "drawer"] = "beside",
     elicit: Any = None,
+    watchers: str | None = None,
+    icons: Mapping[str, str] | None = None,
     **settings: Any,
 ) -> Step:
     """Hold a conversation. It is an activity of its own, not a game with no game.
@@ -636,6 +645,23 @@ def Chat(
     It is a design variable rather than decoration, because a transcript below the
     fold is read less than one beside the canvas. An activity that is only a
     conversation ignores it, because there is nothing to place it against.
+
+    ``watchers`` is for a participant who **watches** the game -- a study that seats
+    models or bots in every agent and gives the person none. By default a watcher
+    reads the conversation and cannot write into it: the screen shows no message
+    box. Given a word -- ``watchers="supervisor"``, ``"stakeholder"``, ``"external
+    viewer"`` -- a watcher may write, and that word is how the seats and the other
+    participants are told who is speaking, so a model can weigh an instruction
+    from outside the game as the study means it to.
+
+    ``icons`` puts a picture beside a speaker's name. It maps what the screen
+    calls a speaker -- the seat's own word (``"0"``, ``"1"``), or the word given
+    to watchers -- to the name of a picture the study declares (``Image``), so a
+    kitchen shows each chef's face by their lines: ``Chat("kitchen-talk",
+    icons={"0": "blue-chef", "1": "green-chef"})``. A speaker the mapping does not
+    name has no picture, and a picture the study does not declare is refused when
+    the study is built. The picture is served by its own digest like every other,
+    so nothing here is a path or an address.
     """
     return Step(
         Activity(key=key, kind="chat"),
@@ -647,6 +673,8 @@ def Chat(
             max_messages=max_messages,
             placement=placement,
             elicit=elicit,
+            watchers=watchers,
+            icons=None if icons is None else dict(icons),
             settings=settings,
         ),
     )
@@ -962,6 +990,11 @@ def _gathered_assets(
         for step in written
         if step.plays is not None
     ]
+    sources += [
+        (f"the game {step.activity.key!r}", step.assets)
+        for step in written
+        if step.plays is None and step.assets
+    ]
     for source, assets in sources:
         for asset in assets:
             held = where.get(asset.name)
@@ -976,6 +1009,29 @@ def _gathered_assets(
                     "each picture by one name, so rename one of them"
                 )
     return tuple(gathered)
+
+
+def _icons_are_declared(chats: Mapping[str, Any], assets: Sequence[Asset]) -> None:
+    """Refuse a chat icon that names a picture the study does not declare.
+
+    Refused while the author is still reading their own code: a name nobody
+    declared draws nothing on the participant's screen and says nothing, which is
+    how a study ships with a chef and no face beside their lines.
+    """
+    declared = {asset.name for asset in assets}
+    for key, talk in chats.items():
+        icons = getattr(talk, "icons", None)
+        if not icons:
+            continue
+        for speaker, picture in icons.items():
+            if picture not in declared:
+                held = ", ".join(sorted(declared)) or "nothing"
+                raise ValueError(
+                    f"the conversation {key!r} gives the speaker {speaker!r} the "
+                    f"icon {picture!r}, which no asset declares; the study declares "
+                    f"{held}. Declare it with Image({picture!r}, <path>) on the "
+                    "study or on the game the conversation sits beside"
+                )
 
 
 # -- the study ------------------------------------------------------------------
@@ -1079,11 +1135,7 @@ class Study:
         object.__setattr__(
             self,
             "talks",
-            {
-                step.activity.key: step.talk
-                for step in written
-                if step.talk is not None
-            },
+            {step.activity.key: step.talk for step in written if step.talk is not None},
         )
         object.__setattr__(
             self,
@@ -1139,11 +1191,7 @@ class Study:
         object.__setattr__(
             self,
             "sizes",
-            {
-                step.activity.key: step.size
-                for step in written
-                if step.size is not None
-            },
+            {step.activity.key: step.size for step in written if step.size is not None},
         )
         object.__setattr__(self, "design", design)
         object.__setattr__(self, "screen", screen)
@@ -1164,6 +1212,7 @@ class Study:
             "assets",
             resolve_sheets(_gathered_assets(assets, written), root=asset_root),
         )
+        _icons_are_declared({**self.chats, **self.talks}, self.assets)
         object.__setattr__(self, "asset_root", asset_root)
         object.__setattr__(self, "state", declared(state))
 

@@ -26,10 +26,18 @@ const EVERY = 500;
 const KEEP = 400;
 
 /** The fields long enough to want a box of their own. */
-const LONG = new Set(['payload', 'output', 'reply', 'prompt', 'thought', 'text']);
+const LONG = new Set([
+  'payload',
+  'output',
+  'reply',
+  'prompt',
+  'thought',
+  'text',
+  'input',
+]);
 
 /** The families a reader filters by; none selected means every one of them. */
-const FAMILIES = ['model', 'agent', 'round', 'chat'];
+const FAMILIES = ['model', 'agent', 'round', 'chat', 'generation'];
 
 /** The kinds that are a fault, coloured apart from the rest. */
 const BAD = new Set([
@@ -38,6 +46,7 @@ const BAD = new Set([
   'agent.unreadable',
   'agent.fallback',
   'round.failed',
+  'generation.missing',
 ]);
 
 /** One note the server wrote down. */
@@ -84,6 +93,14 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
 }
 
 /** Render one field value as the text a person reads. */
+function isReply(value: unknown): value is { text: string } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { text?: unknown }).text === 'string'
+  );
+}
+
 function readable(value: unknown): string {
   if (value === null || value === undefined) return '-';
   if (typeof value === 'string') return value;
@@ -126,6 +143,15 @@ export function startDebug(host: HTMLElement, get: Fetcher, ticker: Ticker): Deb
   head.appendChild(line);
   head.appendChild(kinds);
 
+  // Who is shown: one button a seat, made as the seats are first heard from. A
+  // table of two models writes two interleaved streams, and the question a reader
+  // brings is almost always about one chef. Empty means everybody.
+  const whos = el('div', 'debug__kinds');
+  whos.dataset.testid = 'debug-whos';
+  head.appendChild(whos);
+  const following = new Set<string>();
+  const known = new Set<string>();
+
   const list = el('div', 'debug__notes');
   list.dataset.testid = 'debug-notes';
   drawer.appendChild(head);
@@ -135,7 +161,32 @@ export function startDebug(host: HTMLElement, get: Fetcher, ticker: Ticker): Deb
 
   const showing = new Set<string>();
 
-  const shown = (family: string): boolean => showing.size === 0 || showing.has(family);
+  const shown = (family: string, who: string): boolean =>
+    (showing.size === 0 || showing.has(family)) &&
+    (following.size === 0 || following.has(who));
+
+  const refilter = (): void => {
+    for (const note of Array.from(list.children)) {
+      const row = note as HTMLElement;
+      row.hidden = !shown(row.dataset.family ?? '', row.dataset.who ?? '');
+    }
+  };
+
+  const meet = (who: string): void => {
+    if (who === '' || known.has(who)) return;
+    known.add(who);
+    const button = el('button', 'debug__kind', who) as HTMLButtonElement;
+    button.type = 'button';
+    button.dataset.who = who;
+    button.setAttribute('aria-pressed', 'false');
+    button.addEventListener('click', () => {
+      if (following.has(who)) following.delete(who);
+      else following.add(who);
+      button.setAttribute('aria-pressed', String(following.has(who)));
+      refilter();
+    });
+    whos.appendChild(button);
+  };
 
   for (const family of FAMILIES) {
     const button = el('button', 'debug__kind', family) as HTMLButtonElement;
@@ -146,9 +197,7 @@ export function startDebug(host: HTMLElement, get: Fetcher, ticker: Ticker): Deb
       if (showing.has(family)) showing.delete(family);
       else showing.add(family);
       button.setAttribute('aria-pressed', String(showing.has(family)));
-      for (const note of Array.from(list.children)) {
-        (note as HTMLElement).hidden = !shown((note as HTMLElement).dataset.family ?? '');
-      }
+      refilter();
     });
     kinds.appendChild(button);
   }
@@ -173,8 +222,10 @@ export function startDebug(host: HTMLElement, get: Fetcher, ticker: Ticker): Deb
     const row = el('div', 'debug__note');
     row.dataset.family = family;
     row.dataset.kind = note.kind;
+    row.dataset.who = note.subject;
+    meet(note.subject);
     if (BAD.has(note.kind)) row.dataset.bad = 'true';
-    row.hidden = !shown(family);
+    row.hidden = !shown(family, note.subject);
 
     const top = el('p', 'debug__field');
     top.appendChild(el('span', 'debug__when', note.at.slice(11, 23) + ' '));
@@ -186,7 +237,14 @@ export function startDebug(host: HTMLElement, get: Fetcher, ticker: Ticker): Deb
 
     for (const [name, value] of Object.entries(note.fields ?? {})) {
       if (value === null && name !== 'text') continue;
-      const words = name === 'payload' ? (prompt(value) ?? readable(value)) : readable(value);
+      // A reply is its lines, read as the study reads them, not the JSON around
+      // them; a prompt is the messages the provider was sent.
+      const words =
+        name === 'payload'
+          ? (prompt(value) ?? readable(value))
+          : name === 'output' && isReply(value)
+            ? value.text
+            : readable(value);
       if (LONG.has(name) || words.length > 80) {
         row.appendChild(el('p', 'debug__name', name));
         row.appendChild(el('pre', 'debug__long', words));

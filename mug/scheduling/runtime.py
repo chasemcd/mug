@@ -34,6 +34,7 @@ is server execution only.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -194,16 +195,51 @@ class Scheduler:
         The deadline is checked against the injected clock before and after the
         controller runs, so a late result is discarded. A controller that raises is
         reported as a failure, not a timeout.
+
+        **The wait itself is bounded.** Checking only afterwards left the seat held
+        by a call that hung: a cloud model that did not answer held a chef for the
+        thirty seconds of the HTTP timeout, past a twenty-second deadline, and the
+        kitchen stood with twenty-four seconds left in the round. The controller is
+        abandoned at the deadline, measured on the wall clock from now, and the
+        seat falls back and decides again.
         """
         deadline = _parse_instant(request.deadline)
-        if self._now() >= deadline:
+        now = self._now()
+        if now >= deadline:
             return 0, False, False
+        # Bounded in place, with no extra task hop, so a controller that answers at
+        # once still lands on the frame it was asked on (``wait_for`` wraps the
+        # coroutine in a task and lands it one loop turn later, which an episode
+        # stepping with no frame rate reads as a decision lost). A watchdog cancels
+        # this task at the deadline and the cancellation it caused is swallowed;
+        # any other cancellation is somebody else's and passes through.
+        task = asyncio.current_task()
+        expired = False
+
+        def expire() -> None:
+            nonlocal expired
+            expired = True
+            if task is not None:
+                task.cancel()
+
+        watchdog = asyncio.get_running_loop().call_later(
+            (deadline - now).total_seconds(), expire
+        )
         try:
             action = await controller(
                 DecisionContext(request=request, observation=observation)
             )
+        except asyncio.CancelledError:
+            if not expired:
+                raise
+            uncancel = getattr(task, "uncancel", None)
+            if uncancel is not None:
+                uncancel()
+            return 0, False, False
         except Exception:
             return 0, False, True
+        finally:
+            watchdog.cancel()
         if self._now() >= deadline:
             return action, False, False
         return int(action), True, False

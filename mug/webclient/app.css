@@ -383,6 +383,14 @@ h3 {
   margin: 0 0.3rem 0.3rem;
 }
 
+.turn__icon {
+  width: 18px;
+  height: 24px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex: none;
+}
+
 .turn__mark {
   width: 9px;
   height: 9px;
@@ -1039,14 +1047,42 @@ h3 {
 
 /* -- a game beside a conversation --------------------------------------- */
 
+/* The game across the middle of the page, and the conversation as the rail beside
+ * it. The game is what the participant is here to do.
+ *
+ * The game's column is held to the picture in it and never below a **reading
+ * column**, because the study's caption is in that pane too and instructions in a
+ * strip are read a word at a time. `21rem` is the conversation's floor, below
+ * which a transcript is a column of single words, and `28rem` its ceiling: past
+ * that a transcript is not an easier read, it is two bubbles a long way apart. So
+ * on a wide screen the spare width is left **outside** both panes and the pair is
+ * put in the middle of it, rather than being poured into whichever pane has a
+ * `1fr` on it.
+ *
+ * The two clients carry the same three numbers as `GAME_FLOOR_REM`,
+ * `RAIL_MIN_REM` and `RAIL_MAX_REM`, because the grid needs them before the first
+ * frame lands and the fit needs them in pixels. The client writes the game's
+ * column from the size it drew at, so what is here is the shape before the first
+ * frame. */
 .panes {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(21rem, 25rem);
+  grid-template-columns: minmax(44rem, auto) minmax(21rem, 28rem);
+  justify-content: center;
   gap: 1rem;
   padding: 1rem 1.5rem 1.25rem;
   align-items: stretch;
+}
+
+/* The game's pane holds a caption and a picture, and both are smaller than the
+ * pane: a study's drawing is the size the study said, so the room left over is
+ * shared above and below rather than all being left under the picture. `safe`
+ * keeps the top reachable when what is in the pane is taller than the pane. */
+[data-pane="game"] .pane__body {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
 }
 
 .pane {

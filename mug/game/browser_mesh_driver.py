@@ -32,7 +32,14 @@ from typing import Any, cast
 
 from mug.game.determinism import state_hash
 from mug.game.mesh import HashPacket, InputPacket, PeerEngine, ReplicaFrame
-from mug.game.wire import decode, encode_end, encode_hash, encode_input
+from mug.game.wire import (
+    ReadyPacket,
+    decode,
+    encode_end,
+    encode_hash,
+    encode_input,
+    encode_ready,
+)
 from mug.kernel import Digest
 
 CAPTURE_SCHEMA = "mug.browser-mesh.capture"
@@ -118,6 +125,9 @@ class MeshDriver:
         self._replica = replica
         self._draw = draw
         self._pending: list[tuple[str, dict[str, Any]]] = []
+        # The peers heard from since the boot, by ready mark or by input. Frame
+        # zero waits for all of them (``peers_started``).
+        self._started: set[str] = set()
         # The engine names its room, not the server's interaction or episode. Those
         # identities only reach the records the server builds from the reported
         # trajectory, and the browser builds no record.
@@ -140,7 +150,7 @@ class MeshDriver:
             max_steps=config.max_steps,
         )
 
-    # -- the per-frame call ----------------------------------------------------
+    # -- what arrives -----------------------------------------------------------
 
     def receive(self, remote_actor_id: str, text: str) -> None:
         """Hold one message a data channel delivered, for the next frame to drain.
@@ -156,6 +166,58 @@ class MeshDriver:
         if not isinstance(loaded, dict):
             raise MeshDriverError("a peer message is not an object")
         self._pending.append((remote_actor_id, cast("dict[str, Any]", loaded)))
+
+    # -- the start agreement ---------------------------------------------------
+
+    def ready_mark(self) -> str:
+        """Return the text that tells every peer this engine is booted.
+
+        The caller sends it again and again until ``peers_started`` says every
+        other peer has been heard, and plays frame zero only then. Without this
+        each peer started its clock the moment its own boot finished, and two
+        browsers measured 360 ms apart ran five frames apart for the whole
+        episode -- past the input delay, so one of them rolled back on every key
+        change over a link that lost nothing.
+        """
+        packet = ReadyPacket(sender=self._config.local_actor_id)
+        return json.dumps(encode_ready(packet), separators=(",", ":"))
+
+    def peers_started(self) -> bool:
+        """Say whether every other peer has been heard since the boot.
+
+        A ready mark says so; so does an input packet, because a peer that has
+        played a frame has started. The second is what keeps a lossy link from
+        stalling the agreement: a peer whose every ready mark was lost is still
+        heard from the moment its first input gets through.
+        """
+        self._drain()
+        others = set(self._config.peer_actor_ids) - {self._config.local_actor_id}
+        return others <= self._started
+
+    def linger(self) -> list[str]:
+        """Return the tail to repeat after this peer has closed its own barrier.
+
+        ``tick`` repeats the tail while the caller still calls it, and the caller
+        stops calling it the moment this peer's own barrier is ready. Its partner
+        may not be there yet: a peer that has heard everything it needs cannot know
+        what the others are still missing. Measured over a link losing one packet
+        in four, the finished peer fell silent and its partner waited for a last
+        input that never came again, until the room gave up on both of them.
+
+        So the caller keeps sending this until the room says the episode finished
+        or was abandoned. Nothing is stepped and nothing new is scheduled.
+        """
+        self._drain()
+        outbound: list[Mapping[str, Any]] = []
+        repeat = self._engine.resend_recent()
+        if repeat is not None:
+            outbound.append(encode_input(repeat))
+        end_packet = self._engine.announce_end()
+        if end_packet is not None:
+            outbound.append(encode_end(end_packet))
+        return [json.dumps(message, separators=(",", ":")) for message in outbound]
+
+    # -- the per-frame call ----------------------------------------------------
 
     def tick(self, action: int) -> list[str]:
         """Run one frame and return the text to send to every peer."""
@@ -190,7 +252,10 @@ class MeshDriver:
                 raise MeshDriverError(
                     "a peer packet sender does not match its data channel"
                 )
-            if isinstance(packet, InputPacket):
+            if isinstance(packet, ReadyPacket):
+                self._started.add(packet.sender)
+            elif isinstance(packet, InputPacket):
+                self._started.add(packet.sender)
                 self._engine.receive_input(packet)
             elif isinstance(packet, HashPacket):
                 self._engine.receive_hash(packet)

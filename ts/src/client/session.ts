@@ -101,6 +101,8 @@ export interface ChatMessage {
   type: 'chat';
   message_id: string;
   author_actor_id: string;
+  /** What the study calls the author; the screen falls back to "Them". */
+  author_name?: string;
   sequence: number;
   text: string;
   /** The channel the message belongs to, in a room that has more than one. */

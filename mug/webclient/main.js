@@ -81,16 +81,35 @@ function sectionKey(text, step) {
 // two parties are on opposite sides, which is what makes a conversation
 // readable without reading it. The screen never says whether the other party is
 // a person or a model, so the mark carries no meaning beyond "not you".
+// A speaker the study gave a picture gets it beside the name: the study maps a
+// name to a declared picture, and the address comes from the same table the
+// drawing reads, so nothing here fetches anywhere the study did not declare.
+let chatIcons = {};
+// What this participant's own seat is called, so their own lines -- labelled
+// "You" -- can carry the picture the study gave that seat.
+let chatSeatKey = null;
+
 function turn(author, name) {
   const one = document.createElement("div");
   one.className = author === "you" ? "turn turn--you" : "turn turn--them";
   one.dataset.author = author;
   const who = document.createElement("div");
   who.className = "turn__who";
+  const picture = chatIcons[author === "you" ? chatSeatKey : name];
+  const src = picture ? assets.url(picture) : null;
+  if (src) {
+    const icon = document.createElement("img");
+    icon.className = "turn__icon";
+    icon.src = src;
+    icon.alt = "";
+    icon.draggable = false;
+    who.appendChild(icon);
+  }
   const mark = document.createElement("span");
   mark.className = "turn__mark";
   who.appendChild(mark);
   who.append(name);
+  one.dataset.name = name;
   const bubble = document.createElement("div");
   bubble.className = "bubble";
   one.appendChild(who);
@@ -653,6 +672,24 @@ function reportComparisonError(message) {
 // the pressed keys local for the in-browser stepping loop.
 let inputMode = "server";
 
+// How narrow the game's pane may be made: a reading column. The game is what the
+// participant is here to do, so its pane is the one across the middle of the page
+// and the conversation is the rail beside it. The floor is a reading column
+// because a **caption** is in this pane as well, and the study's instructions in
+// a strip are read a word at a time. The picture is **not** made larger to fill
+// it -- a drawing is drawn at the size the study said, and the sprites in it are
+// painted at one size -- it is put in the middle of what the pane has.
+const GAME_FLOOR_REM = 44;
+
+// How narrow the conversation may be made. Below this a transcript is a column of
+// single words, which is worse than a smaller picture beside it.
+const RAIL_MIN_REM = 21;
+
+// How wide the conversation is worth making. It is a rail beside the game, and
+// past this a transcript is not easier to read: it is two bubbles a long way
+// apart. `app.css` carries the same three numbers.
+const RAIL_MAX_REM = 28;
+
 // The two panes of a composed activity, or null when the activity is one screen.
 // It holds the game pane, the chat pane, and the ordered focus stops Tab cycles.
 let panes = null;
@@ -678,6 +715,10 @@ function sizeOf(size) {
 // again when the window changes size.
 let fitting = null;
 
+// What is watching the box the picture is drawn in, so the picture is fitted again
+// when **that** changes size and not only when the window does.
+let watchingRoom = null;
+
 // Draw the picture at the size the study said, and **smaller** when there is not
 // room for it. It is never drawn larger: a drawing is relative, so a kitchen of
 // five squares by four put into somebody else's 600 by 400 is a picture larger
@@ -688,19 +729,19 @@ function fitCanvas() {
   const style = getComputedStyle(body);
   const sides =
     parseFloat(style.paddingLeft || 0) + parseFloat(style.paddingRight || 0);
-  // What the picture may fill. A pane is a box of its own and says how wide it is
-  // and where it ends; a game that owns the whole screen is bounded by the
-  // **window** instead, because the sheet it is drawn in is only as large as what
-  // is in it -- so asking the sheet would be asking the picture how big the
-  // picture is allowed to be, and it would keep whatever size it already had.
+  // What the picture may fill. Neither answer comes from the box the picture is
+  // in, because that box is sized by the picture: a game that owns the screen is
+  // bounded by the **window**, and a game in a pane by the **frame** the two
+  // panes are laid out in, less what the conversation is owed. Asking the box
+  // would be asking the picture how big the picture is allowed to be, and it
+  // would keep whatever size it already had.
   const box = container.getBoundingClientRect();
   const room = panes
-    ? Math.max(160, body.clientWidth - sides)
+    ? Math.max(160, paneRoom(body, sides))
     : Math.max(160, window.innerWidth - box.left - sides);
-  const floor = panes
-    ? body.getBoundingClientRect().bottom - parseFloat(style.paddingBottom || 0)
-    : window.innerHeight - 24;
-  const tall = Math.max(120, floor - box.top);
+  const tall = panes
+    ? Math.max(120, paneTall(body, container))
+    : Math.max(120, window.innerHeight - 24 - box.top);
   // One scale for both sides, so a picture that has to shrink keeps its shape.
   const part = Math.min(1, room / size[0], tall / size[1]);
   const wide = Math.round(size[0] * part);
@@ -708,6 +749,12 @@ function fitCanvas() {
   container.style.width = `${wide}px`;
   canvas.style.width = `${wide}px`;
   canvas.style.height = `${high}px`;
+  // The pane is now held to the picture, and the conversation is given the width
+  // the picture does not want. A kitchen of 225 by 180 in a pane that took half a
+  // wide screen was a small picture in a large empty box, with the transcript
+  // beside it squeezed to its floor -- and the transcript is half of what a
+  // talking study is.
+  if (panes) holdPaneToPicture(wide + inset(body, sides));
   // The canvas holds real device pixels, so the picture is drawn at the size it is
   // shown at rather than blown up from a smaller one. It is capped, because past
   // two the pixels cost memory and nobody can see them.
@@ -715,6 +762,79 @@ function fitCanvas() {
   if (renderer && renderer.resize) {
     renderer.resize(Math.round(wide * density), Math.round(high * density));
   }
+}
+
+// Everything between the picture and the outside of the pane it is in: the pane's
+// border, the body's padding, and the body's scrollbar when it has one.
+function inset(body, sides) {
+  const pane = panes.game;
+  const border = pane.offsetWidth - pane.clientWidth;
+  const bar = body.offsetWidth - body.clientWidth;
+  return border + bar + sides;
+}
+
+// How tall the picture may be drawn inside its pane: the body, less its padding
+// and less everything in it that is **not** the picture. It is measured this way
+// for the same reason the width is, and the reason is sharper down than across:
+// what is in this pane is centred, so a picture that shrank would move down, its
+// own top would say there was less room than before, and it would shrink again.
+//
+// Measured from the picture the fit still **settles**, because half the error is
+// taken off on each pass and the box below watches for the change and runs it
+// again. That is not the same as being right: it is a damped oscillation leaning
+// on a safety net, and the net is there for a caption's picture arriving, not for
+// solving an equation the fit should not have written.
+function paneTall(body, container) {
+  const style = getComputedStyle(body);
+  let used = 0;
+  for (const child of body.children) {
+    if (child === container) continue;
+    const its = getComputedStyle(child);
+    used +=
+      child.getBoundingClientRect().height +
+      parseFloat(its.marginTop || 0) +
+      parseFloat(its.marginBottom || 0);
+  }
+  const room =
+    body.clientHeight -
+    parseFloat(style.paddingTop || 0) -
+    parseFloat(style.paddingBottom || 0);
+  return room - used;
+}
+
+// How wide the picture may be drawn inside its pane. It is measured from the
+// **frame**, and never from the pane, because the pane is about to be held to the
+// width of what is in it: asking the pane would be asking the picture how large
+// the picture is allowed to be, and the answer would be whatever size it already
+// had. A picture that had to shrink once would then never grow back.
+function paneRoom(body, sides) {
+  const frame = panes.frame;
+  const style = getComputedStyle(frame);
+  const inner =
+    frame.clientWidth -
+    parseFloat(style.paddingLeft || 0) -
+    parseFloat(style.paddingRight || 0);
+  const taken = inset(body, sides);
+  if (!panes.beside) return inner - taken;
+  const gap = parseFloat(style.columnGap || 0) || 0;
+  return inner - gap - rail() - taken;
+}
+
+// The conversation's floor in pixels. It is written here and put into the grid
+// from here, so the width the picture is measured against and the width the
+// transcript is given are one number.
+function rail() {
+  const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return RAIL_MIN_REM * (root || 16);
+}
+
+// Hold the game's column to the picture, but never below the floor. Both columns
+// carry one, so neither pane is squeezed to nothing by what is in the other.
+function holdPaneToPicture(width) {
+  if (!panes.beside) return;
+  panes.frame.style.gridTemplateColumns =
+    `minmax(${GAME_FLOOR_REM}rem, ${Math.round(width)}px) ` +
+    `minmax(${RAIL_MIN_REM}rem, ${RAIL_MAX_REM}rem)`;
 }
 
 function mountCanvas(caption, size) {
@@ -733,7 +853,8 @@ function mountCanvas(caption, size) {
     legend.dataset.testid = "game-caption";
     legend.className = "prose";
     legend.style.maxWidth = "600px";
-    legend.style.margin = "0 0 0.75rem";
+    // Centred in the pane like the picture under it, so the two line up.
+    legend.style.margin = "0 auto 0.75rem";
     renderMarkdown(legend, caption, assets);
     body.appendChild(legend);
     // A caption with pictures in it is one line tall until they arrive and two
@@ -758,6 +879,10 @@ function mountCanvas(caption, size) {
   gameContainer = document.createElement("div");
   gameContainer.style.position = "relative";
   gameContainer.style.maxWidth = "100%";
+  // In the middle of whatever the pane has. A picture smaller than the floor its
+  // pane is held to would otherwise sit against the left edge with the slack
+  // beside it, which reads as a picture that failed to fill its box.
+  gameContainer.style.marginInline = "auto";
   gameContainer.appendChild(canvas);
   body.appendChild(gameContainer);
   renderer = createRenderer(canvas, {
@@ -767,6 +892,16 @@ function mountCanvas(caption, size) {
   fitting = { canvas, container: gameContainer, body, size: drawn };
   fitCanvas();
   window.addEventListener("resize", fitCanvas);
+  // The picture is fitted to the box it is in, and that box changes size for
+  // reasons the **window** never hears about: the line that says where the
+  // keyboard is appears under the panes and takes 19 pixels off them, a picture
+  // in the caption arrives, a scrollbar comes or goes. Each one left the drawing
+  // fitted to a pane that is no longer that size, and only the next time somebody
+  // resized the window did it come right.
+  if (typeof ResizeObserver === "function") {
+    watchingRoom = new ResizeObserver(fitCanvas);
+    watchingRoom.observe(body);
+  }
   if (panes) {
     panes.canvas = canvas;
     refocusStops();
@@ -800,7 +935,7 @@ function paneHead(name, on, off) {
   return head;
 }
 
-function mountPanes(placement) {
+function mountPanes(placement, plays = true, writes = true) {
   app.innerHTML = "";
   const frame = document.createElement("div");
   frame.dataset.testid = "composed";
@@ -835,10 +970,23 @@ function mountPanes(placement) {
   app.appendChild(frame);
   app.appendChild(where);
 
-  game.appendChild(paneHead("The game", "Your keys play", "The game is paused"));
-  chat.appendChild(paneHead("The conversation", "Your keys write here", "Not writing"));
+  // A participant with no seat is told so. A study may seat a model or a bot in
+  // every agent and give the person none: their keys move nothing, and a badge
+  // that says "Your keys play" over a game they cannot touch is a lie beside the
+  // thing it is about. What they are is a watcher, and the screen says that.
+  const [held, idle] = plays
+    ? ["Your keys play", "The game is paused"]
+    : ["You are watching", "You are watching"];
+  game.appendChild(paneHead("The game", held, idle));
+  // A watcher the study did not let write reads the conversation and is told so:
+  // no message box, and no badge that promises their keys write anywhere.
+  chat.appendChild(
+    writes
+      ? paneHead("The conversation", "Your keys write here", "Not writing")
+      : paneHead("The conversation", "Reading only", "Reading only"),
+  );
 
-  panes = { frame, game, chat, where, canvas: null, stops: [] };
+  panes = { frame, game, chat, where, beside, plays, writes, canvas: null, stops: [] };
   frame.addEventListener("keydown", onPaneKey);
   frame.addEventListener("focusin", showFocus);
   return panes;
@@ -882,10 +1030,22 @@ function showFocus() {
     const badge = pane.querySelector(".pane__badge");
     if (badge) badge.textContent = mine ? badge.dataset.on : badge.dataset.off;
   }
-  panes.where.textContent = inGame
-    ? "The game has the keyboard. Press Tab to write a message."
-    : "The conversation has the keyboard. Press Tab or Escape to play.";
+  panes.where.textContent = focusHint(inGame, panes.plays, panes.writes);
   if (!inGame) releaseKeys();
+}
+
+// The line under the panes that says where the keyboard is. A watcher's keys play
+// nothing, so it does not tell them to play.
+function focusHint(inGame, plays, writes = true) {
+  if (inGame) {
+    if (!plays && !writes) return "You are watching the game and reading the conversation.";
+    return plays
+      ? "The game has the keyboard. Press Tab to write a message."
+      : "You are watching the game. Press Tab to write a message.";
+  }
+  return plays
+    ? "The conversation has the keyboard. Press Tab or Escape to play."
+    : "The conversation has the keyboard. Press Tab or Escape to go back to the game.";
 }
 
 // Let go of every held key when the keyboard leaves the game. Without this, a key
@@ -1007,6 +1167,10 @@ function stopGame() {
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("keyup", onKeyUp);
   window.removeEventListener("resize", fitCanvas);
+  if (watchingRoom !== null) {
+    watchingRoom.disconnect();
+    watchingRoom = null;
+  }
   fitting = null;
   pressed.clear();
   taps.length = 0;
@@ -1137,10 +1301,11 @@ let chatChannels = [];
 // answers with the reply. The two authors are labelled "You" and "Them" -- the
 // screen never says whether the other party is a person or a model, because only
 // the study knows, and only the study may say.
-function startChat(host) {
+function startChat(host, writes = true, icons = null) {
   // A conversation that is the whole activity owns the screen; one that sits
   // beside a game owns its pane, and the game keeps the other.
   const composed = Boolean(host);
+  chatIcons = icons && typeof icons === "object" ? icons : {};
   const at = clear(host);
 
   // A standalone conversation owns the screen, so it scrolls the thread and
@@ -1224,7 +1389,9 @@ function startChat(host) {
     foot.appendChild(leave);
     dock.appendChild(foot);
   }
-  at.appendChild(dock);
+  // A watcher the study did not let write gets no message box at all. The
+  // server refuses such a frame anyway; the box would be a promise it breaks.
+  if (writes) at.appendChild(dock);
   grow();
 
   // One channel is shown at a time. A message that belongs to another channel is
@@ -1266,11 +1433,16 @@ function startChat(host) {
       }
       show(current);
     },
-    append(author, text, channel) {
+    append(author, text, channel, called) {
       // The reply has arrived, so what stood in for it goes.
       if (author !== "you") this.waiting(false);
       const key = channel ?? current;
-      const line = turn(author, author === "you" ? "You" : "Them");
+      // What the **study** calls this speaker, and "Them" when it says nothing.
+      // A room of several that labelled every message the same word said who
+      // spoke to nobody; the screen still never says what a speaker *is*, because
+      // only the study knows that and only the study may say it.
+      const named = author === "you" ? "You" : called || "Them";
+      const line = turn(author, named);
       line.dataset.channel = key ?? "";
       line.querySelector(".bubble").append(text);
       const held = lines.get(key) ?? [];
@@ -1745,8 +1917,8 @@ function render(delivery) {
   else if (delivery.kind === "content") renderContent(delivery);
   // A conversation is its own activity kind. The mode on a game is the older
   // spelling and still arrives, so both reach the same screen.
-  else if (delivery.kind === "chat") startChat();
-  else if (delivery.kind === "game" && delivery.mode === "chat") startChat();
+  else if (delivery.kind === "chat") startChat(undefined, true, delivery.icons);
+  else if (delivery.kind === "game" && delivery.mode === "chat") startChat(undefined, true, delivery.icons);
   else if (delivery.kind === "game" && delivery.chat) startComposed(delivery);
   else if (delivery.kind === "game" && delivery.mode === "browser") startBrowserGame(delivery);
   else if (delivery.kind === "game") startServerGame(delivery);
@@ -1766,7 +1938,12 @@ function render(delivery) {
 async function startComposed(delivery, again = false) {
   if (!again || !panes) {
     const placement = delivery.chat.placement ?? "beside";
-    startChat(mountPanes(placement).chat);
+    const writes = delivery.writes !== false;
+    startChat(
+      mountPanes(placement, delivery.plays !== false, writes).chat,
+      writes,
+      delivery.chat.icons,
+    );
   }
   if (delivery.mode === "browser") {
     await startBrowserGame(delivery);
@@ -1878,6 +2055,7 @@ function connect() {
       // What the conversation is, for this participant. A channel they are not in
       // is not in this list, so their screen never learns that it exists.
       chatChannels = message.channels ?? [];
+      chatSeatKey = message.seat ?? null;
       if (chat) chat.channels(chatChannels, message.seat);
     } else if (message.type === "chat") {
       // A restored message names its own author, because a conversation redrawn
@@ -1887,6 +2065,7 @@ function connect() {
           message.author === "you" ? "you" : "them",
           message.text,
           message.channel,
+          message.author_name,
         );
       }
     } else if (message.type === "chat_pending") {

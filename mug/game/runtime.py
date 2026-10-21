@@ -21,8 +21,8 @@ clock and no socket.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
-from typing import NamedTuple
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, NamedTuple
 
 from mug.game.env import GymEnv, StepResult
 from mug.game.keys import Bindings, chord_of, single_keys
@@ -206,27 +206,81 @@ class EpisodeSummary(NamedTuple):
 
 
 # Where the status line sits, and what it is drawn in. It is a band across the top
-# of the surface, because that is where a person looks for a score and because the
-# alternative -- shrinking the game to make room -- would change every drawing a
-# study already wrote.
-_HUD_HEIGHT = 0.085
+# of the surface, because that is where a person looks for a score. The band is
+# **above** the study's drawing and not over it: the surface is made taller by the
+# band, in pixels, and the drawing is inset below it. So a study's drawing is not
+# changed by having a status line -- every relative coordinate it wrote still
+# fills the picture -- and nothing it draws is hidden under the score. Drawn over
+# the picture, the band covered the top row of the kitchen: the pot.
+HUD_BAND = 32
 _HUD_BACKGROUND = "#101418"
 _HUD_COLOR = "#f5f7fa"
 _HUD_FONT = 15
+# The picture a client draws when a study says no size, so the band's share of
+# the surface can be worked out for a study that said none.
+DRAWN_AT = (600, 400)
+_DEFAULT_BAND = HUD_BAND / (DRAWN_AT[1] + HUD_BAND)
 
 
-def draw_hud(surface: Surface, text: str) -> None:
-    """Draw one line of status across the top of the surface.
+def hud_band(size: tuple[int, int] | None) -> tuple[tuple[int, int], float]:
+    """Return a picture's size with the status band above it, and the band's share.
 
-    The band is drawn opaque, so the line is legible over whatever the study drew
-    under it. It is persistent, so it travels once and then only when the words
-    change -- a score that stays the same costs nothing to keep on the screen.
+    The band is a fixed number of pixels, so the picture under it keeps every
+    pixel the study asked for; the share is what the drawing is inset by. The two
+    are computed together, here, because the mount sizes the canvas and the
+    runtime draws onto it, and the two must agree to the pixel.
+    """
+    wide, tall = size if size is not None else DRAWN_AT
+    total = tall + HUD_BAND
+    return (wide, total), HUD_BAND / total
+
+
+class _Below(Surface):
+    """A view of a surface that draws everything below the status band.
+
+    The study draws onto this as if it were the whole surface. Every relative
+    ``y`` is moved down by the band and every relative height is scaled by what
+    is left, so the study's picture fills the part of the surface under the band
+    and none of it. A command drawn in pixels (``relative=False``) is left alone:
+    it said where it goes.
+    """
+
+    def __init__(self, under: Surface, band: float) -> None:
+        # No state of its own: everything is filed on the surface it views.
+        self._under = under
+        self._band = band
+
+    def _draw(self, op: str, object_id: str | None, **fields: Any) -> None:
+        if fields.get("relative", True):
+            fields = {**fields, **self._inset(fields)}
+        self._under._draw(op, object_id, **fields)
+
+    def _inset(self, fields: Mapping[str, Any]) -> dict[str, Any]:
+        band, left = self._band, 1.0 - self._band
+        moved: dict[str, Any] = {}
+        for key in ("y", "y1", "y2"):
+            if key in fields:
+                moved[key] = band + float(fields[key]) * left
+        for key in ("h", "ry"):
+            if key in fields:
+                moved[key] = float(fields[key]) * left
+        if "points" in fields:
+            moved["points"] = [(x, band + float(y) * left) for x, y in fields["points"]]
+        return moved
+
+
+def draw_hud(surface: Surface, text: str, band: float = _DEFAULT_BAND) -> None:
+    """Draw one line of status across the band at the top of the surface.
+
+    The band is drawn opaque and above everything. It is persistent, so it
+    travels once and then only when the words change -- a score that stays the
+    same costs nothing to keep on the screen.
     """
     surface.rect(
         x=0.0,
         y=0.0,
         w=1.0,
-        h=_HUD_HEIGHT,
+        h=band,
         color=_HUD_BACKGROUND,
         object_id="mug-hud-band",
         persistent=True,
@@ -234,7 +288,7 @@ def draw_hud(surface: Surface, text: str) -> None:
     )
     surface.text(
         x=0.015,
-        y=_HUD_HEIGHT * 0.72,
+        y=band * 0.72,
         text=text,
         color=_HUD_COLOR,
         font_size=_HUD_FONT,
@@ -252,6 +306,7 @@ def render_packet(
     seat_key: str,
     frame: int,
     hud: HudFn | None = None,
+    band: float = _DEFAULT_BAND,
 ) -> RenderPacket:
     """Draw one frame onto the episode's surface and pack what changed.
 
@@ -260,13 +315,16 @@ def render_packet(
     and a frame that removed one is sent whole. The surface itself decides which
     this frame is, so nothing here has to be told when a scene is complete.
 
-    The study's status line is drawn last and above everything, so a drawing can
-    not paint over what the participant is being told.
+    The study's status line is drawn last and above everything, in a band the
+    study's drawing is inset below; ``band`` is the band's share of the surface,
+    from ``hud_band`` over the picture's size, so the mount and this agree.
     """
     surface.clear()
-    render(surface, state)
-    if hud is not None:
-        draw_hud(surface, str(hud(state)))
+    if hud is None:
+        render(surface, state)
+    else:
+        render(_Below(surface, band), state)
+        draw_hud(surface, str(hud(state)), band)
     commands, keyframe = surface.frame()
     digest = compute_digest(
         [command.model_dump(mode="json", exclude_none=True) for command in commands]

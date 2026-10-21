@@ -31,10 +31,12 @@ from mug.game.wire import (
     PeerLink,
     PeerLinkClosed,
     PeerNode,
+    ReadyPacket,
     decode,
     encode_end,
     encode_hash,
     encode_input,
+    encode_ready,
 )
 from mug.kernel import Digest
 
@@ -190,16 +192,23 @@ def _canonical_rows(node: PeerNode) -> list[object]:
 
 
 def test_the_codec_round_trips_every_packet() -> None:
-    """An input, a hash, and an end packet survive the wire encoding unchanged."""
+    """An input, a hash, an end, and a ready packet survive the wire unchanged."""
     digest = Digest(algorithm="sha-256", hex="b" * 64)
     packets = [
         InputPacket(sender=_actor(1), current_frame=7, inputs=((5, 2), (6, 1))),
         HashPacket(sender=_actor(2), frame_number=6, state_hash=digest),
         EndPacket(sender=_actor(1), end_frame_exclusive=40),
+        ReadyPacket(sender=_actor(2)),
     ]
-    encoders = [encode_input, encode_hash, encode_end]
+    encoders = [encode_input, encode_hash, encode_end, encode_ready]
     for packet, encode in zip(packets, encoders, strict=True):
         assert decode(encode(packet)) == packet  # type: ignore[arg-type]
+
+
+def test_a_ready_mark_carries_nothing_but_its_sender() -> None:
+    """A ready mark with any other field is refused: its shape is closed."""
+    with pytest.raises(ValueError, match="missing or unknown fields"):
+        decode({"kind": "ready", "sender": _actor(1), "frame": 0})
 
 
 def test_an_unknown_wire_message_is_refused() -> None:
