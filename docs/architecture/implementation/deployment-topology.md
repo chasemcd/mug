@@ -152,6 +152,14 @@ asked, what came back, how long it took, whether an action could be read out of 
 reply, and what each seat said (`mug/diagnostics.py`). A drawer on the study's own
 screen reads it; `/_debug/notes?since=N` is the same thing for a script.
 
+Every model call goes through one seam (`ModelProvider.invoke`), so one sink covers
+all of them: a game seat, a chat turn, and the candidate generations a study records
+at build time before anybody connects. The generations are the case a researcher
+cannot watch any other way -- the job runs once, keeps what it made, and a start that
+found its candidates already on disk looks exactly like a start whose provider never
+answered. The notes say which of the two it was, and name the option that ended with
+no candidate behind it.
+
 **It is off unless it is asked for, and a deployment that serves participants leaves
 it off.** These notes are the one thing on the process that holds content: the whole
 prompt, the whole reply, and what a participant wrote. A deception study's prompt
