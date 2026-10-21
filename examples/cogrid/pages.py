@@ -64,7 +64,22 @@ IN_GAME = (
 # The line beside a kitchen the participant can also talk in. It is the ordinary
 # one plus the one sentence that is different, because a participant who is not
 # told the box is for their partner will not use it.
-IN_GAME_WITH_TALK = IN_GAME + " Type to your partner in the box beside the kitchen."
+IN_GAME_WITH_TALK = (
+    IN_GAME + " Type to your partner in the box beside the kitchen; what they say "
+    "is marked **1**, which is their number in the kitchen."
+)
+
+# The line beside a kitchen nobody is cooking in. A watcher has no chef, no keys and
+# no partner, and the line written for a participant tells them they have all three:
+# it names a chef as theirs and asks them to press keys that do nothing.
+WATCHING_THE_KITCHEN = (
+    "Two language models are cooking. "
+    "![Chef with a blue hat](blue-chef =20x27) is chef **0** and "
+    "![Chef with a green hat](green-chef =20x27) is chef **1**; each chooses a role "
+    "-- filling the pot, plating and delivering, or the whole dish -- and keeps it "
+    "until it changes its mind, and what they say to each other is beside the "
+    "kitchen, marked with their number."
+)
 
 
 def instructions(*, partner: str, rounds: str = "") -> str:
@@ -141,8 +156,10 @@ DEBRIEF_TALKING = """
 # Thank you
 
 Your partner was a language model. It could see the kitchen and read what you wrote,
-and it chose what to do about once a second; the walking between those choices was
-done by a simple route planner rather than by the model.
+and it chose between a few standing goals -- cook, serve, pass you an onion, pass you
+a plate, stand out of the way. It chose again when a goal was finished or when you
+wrote to it, which came to a handful of choices a round. The walking and the picking
+up between those choices was done by a simple route planner rather than by the model.
 
 It could not see what you were about to do, and it did not learn from your round.
 What carried from one round to the next was the conversation and its own notes to
@@ -178,6 +195,7 @@ __all__ = [
     "TALKING_AI",
     "THREE_ROUNDS",
     "TWO_ROUNDS",
+    "WATCHING_THE_KITCHEN",
     "WHO_IS_WHO",
     "instructions",
 ]

@@ -228,9 +228,7 @@ _MOVABLE = {
 }
 
 
-def kitchen_scene(
-    env: Any, cols: int, rows: int, *, fps: int = FPS
-) -> dict[str, Any]:
+def kitchen_scene(env: Any, cols: int, rows: int, *, fps: int = FPS) -> dict[str, Any]:
     """Return one frame of the kitchen as plain data.
 
     The drawing reads this rather than the environment itself, for one reason: a
@@ -315,9 +313,7 @@ def kitchen_scene(
     }
 
 
-def overcooked_kitchen(
-    layout: str = "cramped_room", max_steps: int = 1350
-) -> Any:
+def overcooked_kitchen(layout: str = "cramped_room", max_steps: int = 1350) -> Any:
     """Return the kitchen this study runs, bound so that it takes no arguments.
 
     This is the whole of what a study hands the platform. Everything else about the
@@ -327,9 +323,7 @@ def overcooked_kitchen(
     return functools.partial(make_kitchen, layout, max_steps)
 
 
-def overcooked_scene(
-    layout: str = "cramped_room", *, fps: int = FPS
-) -> Any:
+def overcooked_scene(layout: str = "cramped_room", *, fps: int = FPS) -> Any:
     """Return what a picture of this layout needs, as a function of the kitchen.
 
     The platform calls it once a frame and puts the answer in that frame's own
@@ -340,16 +334,19 @@ def overcooked_scene(
     return functools.partial(kitchen_scene, cols=cols, rows=rows, fps=fps)
 
 
-def kitchen_size(layout: str = "cramped_room") -> tuple[int, int]:
-    """Return how large a picture of this layout is: one ``TILE`` a square.
+def kitchen_size(layout: str = "cramped_room", scale: int = 1) -> tuple[int, int]:
+    """Return how large a picture of this layout is: ``scale`` times ``TILE`` a square.
 
-    It is what ``Game(size=)`` takes, and it is the size the legacy study drew this
-    kitchen at. One sprite pixel is one screen pixel, which is what a sprite sheet
-    is drawn for: the same kitchen stretched over 600 by 400 is a fifth wider than
-    it is tall, blurred, and several times the work to paint on every frame.
+    It is what ``Game(size=)`` takes, and at ``scale=1`` it is the size the legacy
+    study drew this kitchen at: one sprite pixel is one screen pixel. A whole-number
+    ``scale`` keeps that true in the other direction -- every sprite pixel is a
+    square of ``scale`` screen pixels, drawn without smoothing, so a picture twice
+    the size is the same picture at twice the size and not a blur. The same
+    kitchen stretched over 600 by 400 is a fifth wider than it is tall, blurred,
+    and several times the work to paint on every frame; a scale is not a stretch.
     """
     cols, rows = _grid_of(layout)
-    return TILE * cols, TILE * rows
+    return TILE * cols * scale, TILE * rows * scale
 
 
 def _place(pos: list[int], cols: int, rows: int) -> tuple[float, float]:

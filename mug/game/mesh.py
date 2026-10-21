@@ -50,7 +50,7 @@ not yet repair one.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from mug.game.determinism import state_hash
@@ -536,17 +536,7 @@ class PeerEngine:
             record = self._speculative.get(frame)
             if record is None:
                 break
-            self._canonical[frame] = FrameRecord(
-                frame_number=record.frame_number,
-                actions=record.actions,
-                rewards=record.rewards,
-                terminated=record.terminated,
-                truncated=record.truncated,
-                info=record.info,
-                state_hash=record.state_hash,
-                was_speculative=True,
-                predicted_peers=record.predicted_peers,
-            )
+            self._canonical[frame] = replace(record, was_speculative=True)
             self._promoted = frame
 
     def outbound_hashes(self) -> list[HashPacket]:

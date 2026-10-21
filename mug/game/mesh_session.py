@@ -30,7 +30,6 @@ say) surfaces as ``verified == False`` rather than a silently split record.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -38,6 +37,7 @@ from typing import Any
 from mug.game.bot_authority import BotSeat
 from mug.game.keys import Bindings
 from mug.game.mesh import EndPacket, PeerEngine, ReplicaFrame
+from mug.game.pacing import Pacer
 from mug.game.runtime import EpisodeSummary
 from mug.game.seams import SeatActionSource
 from mug.kernel import Digest, UtcInstant
@@ -231,6 +231,7 @@ class MeshSession:
         finalizes the barrier, and builds the summaries.
         """
         fps = self._spec.fps
+        pacer = Pacer(fps)
         frame = 0
         while not self._all_ended() and frame <= self._spec.max_steps:
             self._relay_inputs()
@@ -239,8 +240,7 @@ class MeshSession:
             self._relay_gossip()
             await self._push_frame(frame)
             frame += 1
-            if fps > 0:
-                await asyncio.sleep(1 / fps)
+            await pacer.wait()
 
         self._settle()
         for engine in self._engines.values():

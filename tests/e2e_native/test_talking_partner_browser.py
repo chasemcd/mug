@@ -27,7 +27,8 @@ fail, the platform did. That is why there are two.
 
 Neither is in the fast gate. Run them with
 ``pytest tests/e2e_native/test_talking_partner_browser.py`` (Chromium required;
-the live one also needs ``ollama serve`` and ``ollama pull llama3.2``).
+the live one also needs ``ollama serve`` and ``ollama signin``, since the chef
+runs on a cloud tag).
 
 These modules use ASD-STE100 Simplified Technical English.
 """
@@ -92,29 +93,56 @@ async def _scripted(call: ModelCall) -> ModelCompletion:
     """
     payload: Any = call.payload
     prompt = str(payload["messages"][0]["content"])
-    heard = [one for one in prompt.splitlines() if one.startswith("Your partner: ")]
+    # The partner's words are read out of the chat, where the real model reads
+    # them; each is prefixed "chef N:" and never "(you)".
+    heard = [
+        one
+        for one in prompt.split("The chat so far, oldest first:", 1)[-1].splitlines()
+        if one.startswith("chef ") and "(you)" not in one.split(":", 1)[0]
+    ]
     last = heard[-1].split(": ", 1)[-1] if heard else "nothing yet"
     return ModelCompletion(
         outcome="completed",
         resolved_model="scripted",
         usage=Usage(input_tokens=1, output_tokens=1, cost_micros=0),
         output={
-            "text": (
-                "JOB: FETCH_ONION\n"
-                f"SAY: right, you said {last}\n"
-                "PLAN: fill the pot"
-            )
+            "text": f"ANALYSIS: heard\nROLE: FILLER\nSAY: you said {last}, so I cook"
         },
     )
 
 
-def _ollama_is_running() -> bool:
-    """Say whether a local model runner will answer."""
+def _the_studys_model() -> str:
+    """Return the model the shipped study asks for, or nothing when it cannot."""
+    try:
+        from examples.cogrid.chef_agent import TalkingChef
+    except ImportError:
+        return ""
+    return str(TalkingChef.model)
+
+
+# The model the live walk needs. It is read off the study rather than written here,
+# because a study that changes its model must change what this test waits for.
+STUDY_MODEL = _the_studys_model()
+
+
+def _ollama_holds(model: str) -> bool:
+    """Say whether the local runner holds this model and will answer for it.
+
+    A runner that is up with **some other** model pulled is not the same thing.
+    Asked for a model it does not hold, Ollama answers an error, the seat falls
+    back, and the walk fails on "the model never said anything" -- which reads as
+    a real model that will not keep to the reply shape, and is a model that was
+    never there.
+    """
+    if not model:
+        return False
     try:
         with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2) as answer:
-            return bool(json.load(answer).get("models"))
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            held = {str(one.get("name", "")) for one in json.load(answer)["models"]}
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, OSError):
         return False
+    # Ollama lists a used cloud tag as itself, and a local tag as `name:latest`.
+    return any(name == model or name.startswith(f"{model}:") for name in held)
 
 
 def _assert_the_study_was_walked(walked: Any) -> None:
@@ -176,7 +204,10 @@ def test_the_talking_study_is_walked_whole_on_a_written_partner(page: Page) -> N
     # prompt, and what that seat said came back to the participant's own pane.
     answered = [one for round_ in walked.games for one in round_.heard]
     assert answered, "the partner never said anything the participant could read"
-    assert any(SAID[0] in one for one in answered), (
+    # Any line written, not the first: a seat in the middle of a goal reads what
+    # was written at its next decision, and by then a later line may be the last
+    # one it heard. What is proved is the loop, not which line closed it.
+    assert any(said in one for one in answered for said in SAID), (
         f"the partner never repeated back what it was told; it said {answered}"
     )
 
@@ -187,9 +218,11 @@ def test_the_talking_study_is_walked_whole_on_a_written_partner(page: Page) -> N
     # they pressed continue. The seats' own memory is held in the unit tests; what
     # this says is that the participant can still see it.
     later = walked.games[-1].heard
-    assert any(f"you said {SAID[0]}" in one for one in later), (
+    first = walked.games[0].heard
+    assert first, "the partner said nothing in the first round"
+    assert any(one in later for one in first), (
         "the conversation was wiped when the next round started: by the last round "
-        f"the screen showed {later}, with nothing from the first round on it"
+        f"the screen showed {later}, with nothing of the first round's {first} on it"
     )
     assert len(later) > len(walked.games[0].heard), (
         "the transcript did not grow across the rounds, so each round started a "
@@ -202,8 +235,8 @@ def test_the_talking_study_is_walked_whole_on_a_written_partner(page: Page) -> N
 
 
 @pytest.mark.skipif(
-    not _ollama_is_running(),
-    reason="no local model runner answered: ollama serve && ollama pull llama3.2",
+    not _ollama_holds(STUDY_MODEL),
+    reason=f"the study's model is not pulled: ollama pull {STUDY_MODEL or 'it'}",
 )
 def test_a_real_model_holds_a_seat_in_the_kitchen(page: Page) -> None:
     """The same study, with a real language model cooking in it.

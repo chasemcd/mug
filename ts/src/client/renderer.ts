@@ -463,6 +463,9 @@ class Canvas2DRenderer implements Renderer {
       return;
     }
     const ctx = this.ctx;
+    // A sprite is pixel art: scaled up without smoothing, every sprite pixel is
+    // a crisp square rather than a blur.
+    ctx.imageSmoothingEnabled = false;
     const x = this.xAt(command, command.x ?? 0);
     const y = this.yAt(command, command.y ?? 0);
     const w = this.xAt(command, command.w ?? 0);

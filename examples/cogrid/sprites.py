@@ -31,6 +31,10 @@ POLICY_ASSET = "overcooked-policy"
 
 # The pictures the written pages show: which chef is whose, and which keys move
 # it. A page names one of these, the same way the drawing names a sprite sheet.
+# The face beside each chef's lines in the kitchen chat, by the seat's own word.
+# The same pictures the pages show: agent 0 wears the blue hat, agent 1 the green.
+CHEF_ICONS = {"0": "blue-chef", "1": "green-chef"}
+
 PAGE_PICTURES = {
     "blue-chef": ASSET_ROOT / "blue_chef.png",
     "green-chef": ASSET_ROOT / "green_chef.png",
@@ -79,6 +83,7 @@ def overcooked_assets(*, policy: bool = False) -> list[Asset]:
 
 __all__ = [
     "ASSET_ROOT",
+    "CHEF_ICONS",
     "PAGE_PICTURES",
     "POLICY_ASSET",
     "SHEETS",

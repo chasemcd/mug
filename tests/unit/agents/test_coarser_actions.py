@@ -31,7 +31,10 @@ from __future__ import annotations
 import asyncio
 import itertools
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, ClassVar, cast
+
+import pytest
 
 from mug.agents import (
     AgentGameSpec,
@@ -42,6 +45,7 @@ from mug.agents import (
 )
 from mug.agents.game import _waits_for
 from mug.authoring import Fallback, History, LLMAgent, Provider, Thoughts, Transcript
+from mug.diagnostics import RecordingDiagnostics
 from mug.game.multiseat import MultiStepResult
 from mug.gateway import Gateway
 from mug.kernel import Digest
@@ -224,7 +228,7 @@ def _spec(
     )
 
 
-def _run(spec: AgentGameSpec) -> tuple[Any, _Corridor]:
+def _run(spec: AgentGameSpec, *, diagnostics: Any = None) -> tuple[Any, _Corridor]:
     """Run one episode of the corridor and return its result and the environment."""
     gateway = Gateway()
     episode = build_agent_episode(
@@ -236,6 +240,7 @@ def _run(spec: AgentGameSpec) -> tuple[Any, _Corridor]:
         now=gateway.clock,
         interaction_id=gateway.new_id("interaction"),
         episode_id=gateway.new_id("episode"),
+        diagnostics=diagnostics,
     )
     result = asyncio.run(episode.run())
     return result, cast("_Corridor", episode._env)
@@ -481,7 +486,10 @@ def test_a_wake_that_arrives_mid_decision_is_not_lost() -> None:
     class _Thinking(_Answers):
         """An adapter that takes a moment, so a decision is really in flight."""
 
+        asked = 0
+
         async def __call__(self, call: ModelCall) -> ModelCompletion:
+            self.asked += 1
             await asyncio.sleep(0.05)
             return await super().__call__(call)
 
@@ -514,7 +522,672 @@ def test_a_wake_that_arrives_mid_decision_is_not_lost() -> None:
 
     asyncio.run(play())
 
-    assert len(adapter.prompts) >= 2, (
-        f"two messages produced {len(adapter.prompts)} decisions: the second "
+    assert adapter.asked >= 2, (
+        f"two messages produced {adapter.asked} decisions: the second "
         "arrived while the seat was thinking and its wake was thrown away"
+    )
+
+
+class _Finishing(_Walker):
+    """A walker that says when its choice is over: at the end of the corridor."""
+
+    decides_every = 1000
+    asked: ClassVar[list[int | None]] = []
+
+    def still_doing(self, env: Any, agent_id: str, chosen: int | None) -> bool:
+        self.asked.append(chosen)
+        if chosen is None or JOBS[chosen] == "STAND_BY":
+            return False
+        here = cast("_Corridor", env).at[agent_id]
+        target = cast("_Corridor", env).LENGTH if JOBS[chosen] == "GO_TO_THE_END" else 0
+        return here != target
+
+
+def test_a_choice_that_finishes_is_replaced_without_waiting_for_the_cadence() -> None:
+    """A choice that lasts ends, and the seat must not go on carrying out the end.
+
+    The cadence here is one decision every thousand frames, so the opening frame is
+    the only decision the clock would ever produce. The walker is sent to the end of
+    a six-square corridor, arrives on the sixth frame, and is asked again on the
+    seventh because there is nothing left to do -- not because any timer said so.
+
+    Without it the seat carries out a finished choice for the rest of its cadence.
+    That is what the shipped Overcooked chef did: it fetched its onion on the first
+    frame of a job and then pressed the pickup button at the crate for every frame
+    after it.
+    """
+    adapter = _Answers("GO_TO_THE_END", "COME_BACK")
+    _result, env = _run(_spec(_Finishing(), adapter))
+
+    assert len(adapter.prompts) >= 2, (
+        f"the seat decided {len(adapter.prompts)} times on a cadence of one every "
+        "thousand frames: arriving at the end of the corridor finished its choice "
+        "and nothing asked it what to do next"
+    )
+    assert 0 <= env.at["walker"] < _Corridor.LENGTH, (
+        f"the walker finished at {env.at['walker']}, the end it was first sent to: "
+        "it was given a second choice and never carried it out"
+    )
+
+
+def test_a_choice_that_is_never_finished_keeps_the_cadence_it_was_given() -> None:
+    """The control. A wake is an event, so a seat with no event keeps its cadence.
+
+    Without this the test above would pass just as well for a seat that asked on
+    every frame, and asking on every frame is a model call every thirty-third of a
+    second.
+    """
+
+    class _Never(_Finishing):
+        def still_doing(self, env: Any, agent_id: str, chosen: int | None) -> bool:
+            return True
+
+    adapter = _Answers("STAND_BY")
+    _result, _env = _run(_spec(_Never(), adapter))
+
+    # One for the opening frame, and at most one more: the ask-ahead for what
+    # follows a choice, made once a choice. Neither is the cadence.
+    assert len(adapter.prompts) <= 2, (
+        f"a seat whose choice never finished decided {len(adapter.prompts)} times "
+        "on a cadence longer than the episode: the cadence is not being kept"
+    )
+
+
+def test_a_choice_that_stays_finished_costs_one_call_for_each_choice_made() -> None:
+    """The wake is the edge, and the edge is what bounds the cost.
+
+    A study can write a goal that is finished the moment it is chosen. Read as a
+    **level**, such a seat would be woken on every frame it stayed finished for,
+    whether or not anything had changed -- and a seat woken while a decision is
+    already in flight would queue another the instant it landed.
+
+    Read as the edge it is one wake for each choice that finishes, so the cost is
+    one extra call per decision. That is the honest bound and it is not "one call
+    an episode": with a model that answers instantly, a decision lands on every
+    frame and each one earns its wake, so twelve frames really is twelve calls.
+    A real provider answers in seconds and decides at its own latency.
+
+    What must never happen is a wake that arrives without a decision behind it --
+    more calls than frames.
+    """
+
+    class _Always(_Finishing):
+        def still_doing(self, env: Any, agent_id: str, chosen: int | None) -> bool:
+            return False
+
+    adapter = _Answers("STAND_BY")
+    _result, _env = _run(_spec(_Always(), adapter))
+
+    assert len(adapter.prompts) > 1, (
+        "a choice that finishes at once never woke the seat, so the cadence of one "
+        "decision every thousand frames was the only thing asking"
+    )
+    assert len(adapter.prompts) <= _EPISODE_LEN + 1, (
+        f"the seat decided {len(adapter.prompts)} times over {_EPISODE_LEN} frames: "
+        "there are more decisions than frames to have earned them, so a finished "
+        "choice is waking the seat more than once"
+    )
+
+
+def test_a_finished_choice_is_written_down_once_and_not_on_every_frame() -> None:
+    """The notes are for a person, and a note a frame buries the ones that matter.
+
+    Whether the seat is woken on the frame the answer changed or on every frame it
+    stays changed makes no difference to a single decision. It makes all the
+    difference to whoever opened the drawer: two model chefs wrote 365 of these
+    into a ten-second round and pushed the model calls out of the ring the notes
+    are kept in.
+
+    The adapter here **takes a moment**, which is the whole of what makes this
+    test able to see the fault: with a model that answers instantly a decision
+    lands on every frame, each one starts a fresh choice, and one note a choice and
+    one note a frame are the same number. A real provider answers in seconds, and
+    the choice stays finished for every frame it is waiting.
+    """
+
+    class _Always(_Finishing):
+        def still_doing(self, env: Any, agent_id: str, chosen: int | None) -> bool:
+            return False
+
+    class _Thinking(_Answers):
+        """An adapter slow enough that a choice stays finished while it thinks."""
+
+        async def __call__(self, call: ModelCall) -> ModelCompletion:
+            await asyncio.sleep(0.05)
+            return await super().__call__(call)
+
+    watch = RecordingDiagnostics()
+    adapter = _Thinking("STAND_BY")
+    _run(_spec(_Always(), adapter, fps=40), diagnostics=watch)
+
+    notes = watch.snapshot()["notes"]
+    written = [one for one in notes if one["kind"] == "agent.finished"]
+    assert written, "a choice that finished at once was never written down"
+    assert len(written) <= len(adapter.prompts), (
+        f"{len(written)} notes for {len(adapter.prompts)} decisions over "
+        f"{_EPISODE_LEN} frames: a finished choice is being written down on every "
+        "frame it stays finished rather than on the frame it finished"
+    )
+
+
+def test_a_note_names_the_goal_the_model_chose_and_not_a_move() -> None:
+    """An index is a name that means nothing on its own, and this is where it shows.
+
+    The seat's choice is a position in ``decides_among``. Labelled from
+    ``available_actions`` instead -- which is the **environment's** list, and is a
+    different list for any agent that decides at a coarser grain -- the drawer
+    reports a chef choosing UP and DOWN, which it never does. That was the shipped
+    reading, and two model chefs in a real kitchen are what showed it.
+    """
+    watch = RecordingDiagnostics()
+    _run(_spec(_Walker(), _Answers("GO_TO_THE_END")), diagnostics=watch)
+
+    chose = [one for one in watch.snapshot()["notes"] if one["kind"] == "agent.action"]
+    assert chose, "nothing was written down about what the model chose"
+    named = {str(one["fields"]["action_name"]) for one in chose}
+    assert named == {"GO_TO_THE_END"}, (
+        f"the notes say the seat chose {sorted(named)}: those are the "
+        "environment's own action names, and this agent decides among "
+        f"{list(JOBS)}"
+    )
+
+
+def test_an_agent_that_writes_no_still_doing_is_never_asked_about_its_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The study is not called on every frame of every seat to be told the default.
+
+    An agent that did not write the method must not pay for it: this is asked once
+    a frame for every model seat in the run, and the answer for an agent that never
+    overrode it is known without asking.
+
+    The default is replaced with one that refuses to be called, so the claim is
+    tested rather than assumed. Without the guard the episode raises here.
+    """
+
+    def _refuse(self: Any, env: Any, agent_id: str, chosen: int | None) -> bool:
+        raise AssertionError("the default still_doing was called")
+
+    monkeypatch.setattr(LLMAgent, "still_doing", _refuse)
+
+    class _Slow(_Walker):
+        decides_every = 1000
+
+    adapter = _Answers("STAND_BY")
+    _result, _env = _run(_spec(_Slow(), adapter))
+
+    assert len(adapter.prompts) == 1
+
+
+def test_a_seat_that_has_chosen_nothing_is_asked_about_nothing() -> None:
+    """No choice and the idle action are two different things at this seam.
+
+    The seat must answer what it **holds**, which is nothing until its first
+    decision lands. Answering the game's default action instead -- which is what a
+    seat has to answer the loop, because the loop needs an action -- would have the
+    study asked whether the choice at position zero was finished, before anybody
+    had chosen anything. For the shipped kitchen that is "is COOK done?" asked of a
+    chef that was never told to cook.
+    """
+    _Finishing.asked.clear()
+    adapter = _Answers("GO_TO_THE_END")
+    _run(_spec(_Finishing(), adapter))
+
+    assert _Finishing.asked, "the study was never asked whether its choice was over"
+    assert _Finishing.asked[0] is None, (
+        f"the first frame asked about choice {_Finishing.asked[0]!r}, but nothing "
+        "had been chosen yet"
+    )
+
+
+def test_the_agent_reads_back_the_name_it_chose_and_not_a_position() -> None:
+    """A position is a name that means nothing on its own.
+
+    The prompt for the next decision says what this seat chose last time, and a
+    study that read back ``1`` would be reading an index into a list it has to hope
+    has not moved. The name is what the study wrote and what the model answered
+    with.
+    """
+
+    class _Remembers(_Finishing):
+        def get_prompt(
+            self,
+            env: Any,
+            agent_id: str,
+            history: History,
+            chat: Transcript,
+            thoughts: Thoughts,
+        ) -> str:
+            return f"last:{history.chosen}"
+
+    adapter = _Answers("GO_TO_THE_END", "COME_BACK")
+    _run(_spec(_Remembers(), adapter))
+
+    assert adapter.prompts[0] == "last:None", (
+        f"the first prompt read {adapter.prompts[0]!r}: nothing had been chosen yet"
+    )
+    assert len(adapter.prompts) > 1, "there was no second decision to read back into"
+    assert adapter.prompts[1] == "last:GO_TO_THE_END", (
+        f"the second prompt read {adapter.prompts[1]!r}, so the seat read back "
+        "something other than the name it chose"
+    )
+
+
+def test_two_seats_of_one_agent_are_written_down_apart() -> None:
+    """One agent definition may play several seats, and the notes must say which.
+
+    An agent holds no seat and no state, which is what lets a study seat the same
+    partner twice -- two model chefs in one kitchen is the ordinary way to write
+    self-play. Both seats then labelled every note with the author's one name for
+    the agent, so the drawer said "localchef chose COOK" twice and never which of
+    the two had chosen it.
+
+    A seat that is the only one playing its agent keeps the plain name, because
+    that is every study with a single model partner.
+    """
+    watch = RecordingDiagnostics()
+    spec = _spec(_Walker(), _Answers("GO_TO_THE_END"))
+    twice = replace(
+        spec,
+        seats=(
+            spec.seats[0],
+            replace(
+                spec.seats[0],
+                agent_id="person",
+                seat_key="person",
+                actor_id="actor_" + _UUID.format(0x911),
+            ),
+        ),
+        humans=(),
+    )
+    _run(twice, diagnostics=watch)
+
+    said = {
+        str(one["subject"])
+        for one in watch.snapshot()["notes"]
+        if one["kind"] == "agent.action"
+    }
+    assert len(said) == 2, (
+        f"two seats of one agent wrote their notes under {sorted(said)}: a reader "
+        "cannot tell which of the two chose anything"
+    )
+    assert all("walker" in one for one in said), (
+        f"the author's own name for the agent was lost: {sorted(said)}"
+    )
+
+
+def test_the_only_seat_of_an_agent_keeps_the_authors_plain_name() -> None:
+    """The control: a single model partner is every study, and it reads plainly."""
+    watch = RecordingDiagnostics()
+    _run(_spec(_Walker(), _Answers("GO_TO_THE_END")), diagnostics=watch)
+
+    said = {
+        str(one["subject"])
+        for one in watch.snapshot()["notes"]
+        if one["kind"] == "agent.action"
+    }
+    assert said == {"walker"}, f"one seat was labelled {sorted(said)}"
+
+
+def test_a_choice_is_carried_out_at_the_pace_the_agent_asked_for() -> None:
+    """How often a seat **acts** is not how often it is **asked**.
+
+    A choice lasts until the next decision replaces it, and carrying it out is a
+    move on a grid: done on all thirty frames a second, a partner crosses the room
+    in the time a person crosses a fifth of it. Every other seat on a grid already
+    has this frame skip; a model seat without it was six times faster than the
+    partner it is meant to look like.
+
+    The walker is sent to the end of a six-square corridor and acts every third
+    frame, so over twelve frames it takes four steps rather than six and does not
+    arrive.
+    """
+
+    class _Strolling(_Walker):
+        decides_every = 1000
+        acts_every = 3
+
+    _result, env = _run(_spec(_Strolling(), _Answers("GO_TO_THE_END")))
+
+    assert 0 < env.at["walker"] < env.LENGTH, (
+        f"the walker reached {env.at['walker']} of {env.LENGTH} over "
+        f"{_EPISODE_LEN} frames acting every third one: it is not being paced"
+    )
+
+
+def test_a_seat_that_names_no_pace_acts_on_every_frame() -> None:
+    """The control, and what every agent did before there were two clocks."""
+    _result, env = _run(_spec(_Walker(), _Answers("GO_TO_THE_END")))
+
+    assert env.at["walker"] == env.LENGTH, (
+        f"the walker reached {env.at['walker']} of {env.LENGTH} with no pace asked "
+        "for, so a seat is being slowed down that nobody slowed"
+    )
+
+
+def test_a_seat_that_holds_an_environment_action_is_not_paced() -> None:
+    """A held action is a thing to keep doing, not a thing to do again.
+
+    An agent that decides one environment action holds it, and holding is what the
+    seat does between decisions anyway. Pacing that would put the idle action
+    between a slime's presses of left and let go of a key nobody let go of.
+    """
+
+    class _Held(_Plain):
+        acts_every = 5
+
+    _result, env = _run(_spec(_Held(), _Answers("RIGHT")))
+
+    assert env.at["walker"] == env.LENGTH, (
+        f"a seat holding an environment action reached {env.at['walker']} of "
+        f"{env.LENGTH}: holding was paced, and holding is not acting again"
+    )
+
+
+class _Planning(_Finishing):
+    """A walker whose one reply plans two jobs, the second to follow the first."""
+
+    def parse_plan(self, reply: str, env: Any, agent_id: str) -> list[int]:
+        words = [word.strip() for word in str(reply).split(",")]
+        return [JOBS.index(word) for word in words if word in JOBS]
+
+
+def test_a_reply_that_plans_two_jobs_carries_both_out_on_one_model_call() -> None:
+    """The second job starts the moment the first is over, with no model call.
+
+    Every job that ends used to be a fresh call, and at three seconds a call the
+    chef stood still for most of a twenty-second round. Here the walker is sent to
+    the end of the corridor and back in one reply, arrives, turns round without
+    asking, and comes back -- one prompt for two jobs.
+    """
+    adapter = _Answers("GO_TO_THE_END, COME_BACK")
+    watch = RecordingDiagnostics()
+    _result, env = _run(_spec(_Planning(), adapter), diagnostics=watch)
+
+    kinds = [note["kind"] for note in watch.snapshot()["notes"]]
+    assert "agent.next" in kinds, "the planned second job was never taken up"
+    # One prompt started the plan. A second may follow once the last planned job
+    # is under way -- that one asks for what comes after the plan, not for the
+    # second job, which was taken up with no call.
+    assert adapter.prompts[0] == "at 0" and len(adapter.prompts) <= 2, (
+        f"the walker decided at {adapter.prompts}: the second job of its plan cost "
+        "a model call"
+    )
+    # Six squares out and six back is the whole episode, less the frame the
+    # decision took, so it ends one square from home.
+    assert env.at["walker"] <= 1, (
+        f"the walker ended at {env.at['walker']}: it went to the end and did not "
+        "come back, so the planned second job was not carried out"
+    )
+    # What was chosen on the one reply, and what was taken up after it, by name.
+    notes = watch.snapshot()["notes"]
+    chosen = [
+        str(n["fields"].get("action_name"))
+        for n in notes
+        if n["kind"] == "agent.action"
+    ]
+    taken = [
+        str(n["fields"].get("action_name")) for n in notes if n["kind"] == "agent.next"
+    ]
+    # A later decision (the ask-ahead for what follows the plan) may add to
+    # ``chosen``; the first choice and the one taken up are the plan.
+    assert chosen[:1] == ["GO_TO_THE_END"] and taken == ["COME_BACK"], (
+        f"chosen {chosen}, then taken up {taken}: not the plan in the order written"
+    )
+
+
+def test_a_message_interrupts_a_seat_that_is_doing_something_without_stopping_it() -> (
+    None
+):
+    """A seat half way down the corridor is asked again, and keeps walking meanwhile.
+
+    Somebody who types "stop" must be read at once and not when the current
+    errand is over. The walker here is sent down the corridor on a cadence longer
+    than the episode; a message arrives while it walks; it is asked again, and the
+    choice it holds runs through the call, so it does not stand.
+    """
+
+    class _Slow(_Walker):
+        decides_every = 1000
+
+    adapter = _Answers("GO_TO_THE_END")
+    spec = _spec(_Slow(), adapter)
+    gateway = Gateway()
+    watch = RecordingDiagnostics()
+    episode = build_agent_episode(
+        spec,
+        store=InMemoryStore(),
+        new_context=_Factory(),
+        new_decision_id=lambda: gateway.new_id("decision"),
+        new_generation_id=lambda: gateway.new_id("generation"),
+        now=gateway.clock,
+        interaction_id=gateway.new_id("interaction"),
+        episode_id=gateway.new_id("episode"),
+        diagnostics=watch,
+    )
+    corridor = cast("_Corridor", episode._env)
+
+    async def play() -> None:
+        running = asyncio.ensure_future(episode.run())
+        for _ in range(60):
+            await asyncio.sleep(0)
+            if adapter.prompts and corridor.at["walker"] >= 2:
+                break
+        assert corridor.at["walker"] >= 2, "the walker never set off"
+        episode.post_message(sender="person", text="are you there?")
+        await running
+
+    asyncio.run(play())
+    heard = [n for n in watch.snapshot()["notes"] if n["kind"] == "agent.heard"]
+    assert heard and heard[0]["fields"].get("woke") is True, (
+        "a message did not wake a seat that was walking"
+    )
+    assert len(adapter.prompts) == 2, (
+        f"the seat decided {len(adapter.prompts)} times: a message must ask a "
+        "walking seat again, once"
+    )
+    assert corridor.at["walker"] == corridor.LENGTH, (
+        f"the walker stopped at {corridor.at['walker']}: being asked must not "
+        "stop the choice it holds"
+    )
+
+
+def test_a_message_during_a_call_queues_one_that_reads_it_right_after() -> None:
+    """The call in flight is never withdrawn; the one that reads the message follows.
+
+    The adapter here answers the first call only when released; a message
+    arrives while it hangs; the call is not cancelled, and the frame after it
+    returns starts a call whose prompt carries the message.
+    """
+
+    class _Slow(_Walker):
+        decides_every = 1000
+
+        def get_prompt(
+            self,
+            env: Any,
+            agent_id: str,
+            history: History,
+            chat: Transcript,
+            thoughts: Thoughts,
+        ) -> str:
+            heard = " ".join(message.text for message in chat.last(len(chat)))
+            return f"at {cast('_Corridor', env).at[agent_id]} heard [{heard}]"
+
+    class _Hangs(_Answers):
+        def __init__(self) -> None:
+            super().__init__("GO_TO_THE_END")
+            self.cancelled = 0
+            self.release = asyncio.Event()
+
+        async def __call__(self, call: ModelCall) -> ModelCompletion:
+            if not self.prompts:
+                try:
+                    await self.release.wait()
+                except asyncio.CancelledError:
+                    self.cancelled += 1
+                    raise
+            return await super().__call__(call)
+
+    adapter = _Hangs()
+    # The frames take real time, so the episode outlasts the hung call.
+    spec = _spec(_Slow(), adapter, fps=40)
+    gateway = Gateway()
+    watch = RecordingDiagnostics()
+    episode = build_agent_episode(
+        spec,
+        store=InMemoryStore(),
+        new_context=_Factory(),
+        new_decision_id=lambda: gateway.new_id("decision"),
+        new_generation_id=lambda: gateway.new_id("generation"),
+        now=gateway.clock,
+        interaction_id=gateway.new_id("interaction"),
+        episode_id=gateway.new_id("episode"),
+        diagnostics=watch,
+    )
+    corridor = cast("_Corridor", episode._env)
+
+    async def play() -> None:
+        running = asyncio.ensure_future(episode.run())
+        for _ in range(60):
+            await asyncio.sleep(0.005)
+            if any(note["kind"] == "model.call" for note in watch.snapshot()["notes"]):
+                break
+        episode.post_message(sender="person", text="go on then")
+        await asyncio.sleep(0.05)
+        assert adapter.cancelled == 0 and not adapter.prompts, (
+            "the call in flight was withdrawn: nothing may withdraw one"
+        )
+        adapter.release.set()
+        await running
+
+    asyncio.run(play())
+    assert len(adapter.prompts) == 2 and "heard [go on then]" in adapter.prompts[1], (
+        f"the seat was asked {adapter.prompts}: the call after the one in flight "
+        "must read the message"
+    )
+    turns = [
+        note for note in watch.snapshot()["notes"] if note["kind"] == "agent.action"
+    ]
+    assert len(turns) == 2, f"{len(turns)} decisions landed, not two"
+    assert corridor.at["walker"] == corridor.LENGTH, (
+        f"the walker stopped at {corridor.at['walker']}"
+    )
+
+
+def test_the_next_choice_is_asked_for_while_the_last_one_still_runs() -> None:
+    """The answer is there when the choice is over, and applied with no wait.
+
+    Every goal that ended used to cost the seat a wait for the model, standing:
+    profiled at three seconds a call, thirty of a forty-five second round. The
+    walker here is sent to the end of the corridor; while it walks, the model is
+    asked what comes after, answers "come back", and the walker turns round on the
+    frame it arrives -- two prompts, no standing.
+    """
+    adapter = _Answers("GO_TO_THE_END", "COME_BACK")
+    watch = RecordingDiagnostics()
+    _result, env = _run(_spec(_Finishing(), adapter), diagnostics=watch)
+
+    kinds = [note["kind"] for note in watch.snapshot()["notes"]]
+    assert "agent.ahead" in kinds, "nothing was asked for ahead of the choice ending"
+    # The ask for what follows came while the walker was still walking out, not
+    # when it arrived: "at 1", the frame after the first decision landed. The
+    # third prompt is the same again for what follows coming back.
+    assert adapter.prompts[:2] == ["at 0", "at 1"], (
+        f"the walker decided at {adapter.prompts}: the next choice was not asked "
+        "for while the last one still ran"
+    )
+    assert env.at["walker"] <= 1, (
+        f"the walker ended at {env.at['walker']}: it stood at the end waiting for a "
+        "decision that should already have been held"
+    )
+
+
+def test_the_clock_re_asks_an_idle_seat_and_leaves_a_moving_one_alone() -> None:
+    """For a seat that watches its choices, the cadence is a stall-breaker.
+
+    Read as a timer over a moving seat, a one-second cadence replaced the plan in
+    hand every second; with no clock at all, a seat that chose to stand by was
+    never asked again and the kitchen stalled. So the clock asks only a seat that
+    is standing idle. The walker walks six frames on a cadence of two and is not
+    asked on the way; a stander on the same cadence is asked again and again.
+    """
+
+    class _Ticking(_Finishing):
+        decides_every = 2
+
+    adapter = _Answers("GO_TO_THE_END")
+    _result, _env = _run(_spec(_Ticking(), adapter))
+    on_the_way = [
+        one for one in adapter.prompts if one in ("at 2", "at 3", "at 4", "at 5")
+    ]
+    assert not on_the_way, (
+        f"the clock asked a walking seat at {on_the_way}: its plan was thrown away"
+    )
+
+    stander = _Answers("STAND_BY")
+    _result, _env = _run(_spec(_Ticking(), stander))
+    assert len(stander.prompts) >= 3, (
+        f"a seat standing by was asked {len(stander.prompts)} times on a cadence of "
+        "two frames: the stall-breaker is not breaking stalls"
+    )
+
+
+def test_two_seats_of_one_agent_are_not_re_asked_on_the_same_frame() -> None:
+    """The clock of a second seat stands half a cadence from the first, first ask too.
+
+    Two seats with one clock were asked on the same frame, read the same kitchen,
+    and answered the same: both chefs took the plate, then both went back to the
+    pot, four times in a round. The second seat's clock is spread across the
+    cadence, so it is asked after the first has chosen and can read the choice.
+    """
+
+    class _Standing(_Walker):
+        """A seat whose choice never ends: standing by is idle, not finished."""
+
+        decides_every = 4
+        plans_ahead = False
+
+        def still_doing(self, env: Any, agent_id: str, chosen: int | None) -> bool:
+            # No choice yet reads as finished, as the shipped chef's does: it
+            # must not wake the seat before its first ask.
+            return chosen is not None
+
+        def get_prompt(
+            self,
+            env: Any,
+            agent_id: str,
+            history: History,
+            chat: Transcript,
+            thoughts: Thoughts,
+        ) -> str:
+            return f"frame {cast('_Corridor', env)._t}"
+
+    first, second = _Answers("STAND_BY"), _Answers("STAND_BY")
+    spec = _spec(_Standing(), first)
+    twice = replace(
+        spec,
+        seats=(
+            spec.seats[0],
+            replace(
+                spec.seats[0],
+                adapter=second,
+                agent_id="person",
+                seat_key="person",
+                actor_id="actor_" + _UUID.format(0x911),
+            ),
+        ),
+        humans=(),
+    )
+    _run(twice)
+    asked_first = [int(one.split()[1]) for one in first.prompts]
+    asked_second = [int(one.split()[1]) for one in second.prompts]
+    assert len(asked_first) >= 3 and len(asked_second) >= 3, (asked_first, asked_second)
+    assert asked_first[0] < asked_second[0], (
+        f"the second seat was first asked at {asked_second[0]}, not after the first "
+        f"seat's ask at {asked_first[0]}"
+    )
+    assert all((a - b) % 4 == 2 for a in asked_first[1:] for b in asked_second[1:]), (
+        f"the second seat's clock is not half a cadence from the first: "
+        f"{asked_first} against {asked_second}"
     )

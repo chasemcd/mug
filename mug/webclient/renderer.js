@@ -311,6 +311,10 @@ class Canvas2DRenderer {
     // A study that declared no such asset renders nothing here.
     if (!image) return;
     const ctx = this.ctx;
+    // A sprite is pixel art. Scaled up with smoothing it is a blur; scaled up
+    // without, every sprite pixel is a crisp square, which is the picture the
+    // sprite sheet was drawn for.
+    ctx.imageSmoothingEnabled = false;
     const x = this._x(command, command.x);
     const y = this._y(command, command.y);
     const w = this._x(command, command.w);

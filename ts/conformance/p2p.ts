@@ -536,8 +536,20 @@ function fakeRuntime(frames: number): MeshRuntime {
       };
       const heard: string[] = [];
       let frame = 0;
+      let started = false;
       return {
-        receive: (remote, text) => { heard.push(remote + '|' + text); },
+        receive: (remote, text) => {
+          // Anything heard from a peer proves it started, as the real driver
+          // reads it: a peer that has played a frame has booted.
+          started = true;
+          if (text.indexOf('"kind":"ready"') !== -1) {
+            return;
+          }
+          heard.push(remote + '|' + text);
+        },
+        readyMark: () => JSON.stringify({ kind: 'ready', sender: config.local_actor_id }),
+        peersStarted: () => started,
+        linger: () => [],
         tick: (action) => {
           frame += 1;
           return [JSON.stringify({

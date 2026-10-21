@@ -54,7 +54,7 @@ KEEP = 2000
 # How long one field may be. A prompt carries a whole transcript and an environment
 # view, and a few hundred of them at full length is tens of megabytes. What is cut is
 # said, so a reader never mistakes a cut prompt for a short one.
-FIELD_LIMIT = 8000
+FIELD_LIMIT = 16000
 
 # How deep a structured field is copied before it becomes its own text. It is the
 # depth of the shapes a call site really passes -- a usage record, a mapping of seats
@@ -205,8 +205,9 @@ def _plain(value: Any, limit: int, depth: int = 0) -> Any:
 
     A live environment, a controller, and an exception all reach this, because a call
     site passes what it has. Anything that is not already plain becomes its own text,
-    and every text is bounded: a note is read by a person, and the first eight
-    thousand characters of a prompt is what they read.
+    and every text is bounded: a note is read by a person, and the first sixteen
+    thousand characters of a prompt is what they read (eight thousand cut the
+    record off the end of a kitchen prompt, which is the part a reader wants).
     """
     if value is None or isinstance(value, (bool, int, float)):
         return value

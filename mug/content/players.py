@@ -42,12 +42,20 @@ class Model:
     pinned build is derived from the activity and the seat.
 
     ``key`` names the agent in the records; with none it is read from the class
-    name. ``text_view`` renders the game for this seat's prompt, and
-    ``resolve_secret`` resolves its credential (a keyless local runner needs none).
+    name. ``name`` is what a **participant** sees this speaker called, which is a
+    different question: the key is for a record and the name is on a screen. With
+    no name the environment's own word for the seat is used. ``text_view`` renders
+    the game for this seat's prompt, and ``resolve_secret`` resolves its credential
+    (a keyless local runner needs none).
     """
 
     agent: LLMAgent
     key: str | None = None
+    # What a participant sees this speaker called in a conversation. With none it
+    # is the environment's own word for the seat -- ``chef 1``, ``agent_left`` --
+    # which is informative and is not a name the study invented. Write one when
+    # there is something better to say: "Sam", "the sous chef", "your partner".
+    name: str | None = None
     adapter: ProviderAdapter | None = None
     text_view: TextView | None = None
     resolve_secret: SecretResolver | None = None

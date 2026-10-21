@@ -184,6 +184,8 @@ class _AgentSeatDriver:
         new_decision_id: Callable[[], str],
         now: Callable[[], datetime],
         decision_timeout: DecisionTimeout,
+        phase: int = 0,
+        after: _AgentSeatDriver | None = None,
     ) -> None:
         self._plan = seat
         self._agent = seat.agent
@@ -202,6 +204,19 @@ class _AgentSeatDriver:
         self._now = now
         self._timeout = decision_timeout
         self._window = Duration(microseconds=int(decision_timeout * 1_000_000))
+        # Where this seat's clock stands in the cadence, in frames. Two seats of
+        # one agent with the same clock are re-asked on the same frame, read the
+        # same kitchen, and answer the same: two chefs both took the plate, then
+        # both went back to the pot together, four times in a round. Spread across
+        # the cadence, the second seat asked sees what the first chose.
+        self._phase = phase
+        # The seat asked before this one, if any. This seat's first ask waits for
+        # that seat's first answer to land, or for its own phase, whichever comes
+        # first -- so a round shorter than the phase still asks it, and in a long
+        # one it is asked the moment there is a choice to read.
+        self._after = after
+        # Whether any decision has landed on this seat this round.
+        self.answered = False
 
         self._latest_obs: object = None
         self._last_action: int | None = None
@@ -210,10 +225,28 @@ class _AgentSeatDriver:
         # is what lets a partner answer as soon as it is free instead of at its
         # next turn.
         self._woken = False
+        # Whether the wait for a call in flight has been noted: once a wait, not
+        # once a frame (a partner's words waiting out a two-second call wrote the
+        # note sixty times).
+        self._noted_busy = False
         # Whether this seat has been asked anything at all this round. Until it has,
         # it holds no choice, so there is nothing for the cadence to protect and the
         # first frame asks.
         self._ever_asked = False
+        # A decision asked for while the current choice still runs, held until
+        # that choice is over. Asked once per choice, and only while the seat is
+        # moving -- a seat standing still has nothing for the answer to follow.
+        self._ahead: DecisionOutcome | None = None
+        self._asked_ahead = False
+        self._task_is_ahead = False
+        # Whether the seat's choice had something to do on the frame before. It
+        # makes no difference to what is decided; it is what stops the note below
+        # being written on every frame of a finished choice.
+        self._was_doing = True
+        # Whether the study wrote ``still_doing`` at all. An agent that did not is
+        # never asked, because asking means calling into the study on every frame
+        # of every seat to be told the same thing.
+        self._watches_choice = type(seat.agent).still_doing is not LLMAgent.still_doing
         # The held-action seat the loop reads each frame, exposed for the episode.
         self.source: SeatActionSource = seat.seat
         self.result = AgentSeatResult(
@@ -233,13 +266,28 @@ class _AgentSeatDriver:
         rest of that cadence for any sign they had been heard, and a partner you
         have to wait on is not one you talk to.
 
+        A seat that is doing something is woken too, and **goes on doing it**
+        until the answer lands: the choice it holds runs through the call, so
+        being asked costs no standing. Somebody who types "stop" is answered as
+        soon as the model has read it, not when the chef's current errand is
+        over. (For a while a moving seat was not woken: at three seconds a call,
+        two model chefs that threw away a plan for every sentence the other said
+        stood for most of a round. The plan no longer stops when the seat is
+        asked, and a role runs on, so there is nothing left to protect.)
+
         It sets a flag rather than starting a decision, so the decision still starts
         on the loop's own frame and never on the socket's thread of control. A seat
-        already deciding is not disturbed: the message is in its history and the
-        decision in flight has not been sent yet or cannot be recalled, and either
-        way the next one reads it.
+        already deciding keeps the wake, and the call in flight is never withdrawn:
+        it was made before the message and cannot read it, and the next call, which
+        does, starts on the frame it returns. (Withdrawing the call in flight was
+        tried, to answer a message one call sooner: at a table of two models the
+        first chef to answer a question withdrew the other's call with its answer,
+        and the other then read the answer in its record and said nothing. The
+        owner ruled that nothing withdraws a call in flight; the next one is
+        queued behind it.)
         """
         self._controller.record_message(message)
+        woke = True
         self._woken = True
         self._controller.diagnostics.note(
             "agent.heard",
@@ -247,6 +295,7 @@ class _AgentSeatDriver:
             sender=message.sender,
             text=message.text,
             deciding=self._task is not None,
+            woke=woke,
         )
 
     def take_said(self) -> list[str]:
@@ -287,9 +336,134 @@ class _AgentSeatDriver:
         self._latest_obs = info.result.observations.get(self._agent_id)
         self._record_step(info)
         self._apply_ready()
-        due = info.frame % self._agent.decides_every == 0
-        if not self._ever_asked or due or self._woken:
+        self._watch_the_choice()
+        # The clock re-asks a seat, and for a seat that watches its choices it
+        # re-asks only one standing idle. Read as a timer over a moving seat, a
+        # one-second cadence replaced the plan in hand every second, so plans
+        # rarely got past their first goal; with no clock at all, a seat that
+        # chose to stand by was never asked again and the kitchen stalled with
+        # twenty-four seconds left. A clock over an idle seat is the stall-breaker
+        # and nothing else.
+        due = (info.frame + self._phase) % self._agent.decides_every == 0 and (
+            not self._watches_choice or self._seat.idle
+        )
+        # A seat with a phase is first asked once the seat before it has answered,
+        # or on its phase, so the second seat of one agent reads what the first
+        # chose rather than answering the same kitchen with the same claim.
+        first = not self._ever_asked and (
+            info.frame >= self._phase
+            or (self._after is not None and self._after.answered)
+        )
+        if first or due or self._woken:
             self._start_decision()
+        elif self._may_plan_ahead():
+            self._start_decision(ahead=True)
+
+    def _may_plan_ahead(self) -> bool:
+        """Say whether to ask now for what follows the choice still being carried out.
+
+        Every goal that ended used to cost the seat a wait for the model, standing:
+        profiled at three seconds a call, thirty of a forty-five second round. Asked
+        while the chef still walks its last planned goal, the answer is there when
+        the goal is over and the walking and the thinking overlap. It is asked once
+        a choice, and never while a decision is in flight or a plan is still queued.
+
+        A seat that is waiting rather than walking is asked too. A plater standing
+        by the pot with its plate is idle until the soup is ready, plates it, and
+        is then holding soup with no plan: asked only then, it paid a whole call
+        standing with the soup, when the answer -- deliver -- could have been in
+        hand before the soup was.
+        """
+        return (
+            self._watches_choice
+            and self._agent.plans_ahead
+            and self._task is None
+            and self._ahead is None
+            and not self._asked_ahead
+            and self._seat.chosen is not None
+            and not self._controller.has_plan()
+        )
+
+    def _watch_the_choice(self) -> None:
+        """Wake the seat while its choice has nothing left to do.
+
+        A choice that lasts is finished at some point and only the study knows
+        when. Until it says so the seat carries out a job it has already done: the
+        shipped kitchen's chef fetched its onion on the first frame and pressed the
+        pickup button at the crate for every frame after it.
+
+        **What bounds the model calls is the seat, not this.** A wake starts a
+        decision only when none is in flight and is kept when one is, so a choice
+        that stays finished for a hundred frames buys one decision and not a
+        hundred: the cost is one extra call for each decision the seat makes,
+        whatever the study answers here.
+
+        **What the edge bounds is the writing down.** Whether the wake is set on
+        the frame the answer changed or on every frame it stays changed makes no
+        difference to a single decision -- every path starts the same decisions on
+        the same frames. It makes all the difference to a person watching: read as
+        a level, two model chefs wrote 365 of these notes into a ten-second round
+        and pushed the model calls somebody opened the drawer to read out of it.
+        A choice finishing is an event, so it is written down once.
+        """
+        if not self._watches_choice:
+            return
+        still = self._agent.still_doing(self._env, self._agent_id, self._seat.chosen)
+        if not self._ever_asked or (
+            self._seat.chosen is None and self._task is not None
+        ):
+            # Before the first ask, and while the first answer is on its way,
+            # there is no choice to wake for. Read as a finished choice, "no
+            # choice yet" woke every seat on the first frame -- so the second
+            # seat of a pair was asked on the same frame as the first, whatever
+            # its phase -- and again the frame its first answer landed, one
+            # call thrown away a seat a round. A seat left with nothing by a
+            # fallback still wakes: that is a choice that landed empty.
+            return
+        if not still and self._task is None:
+            # The reply that chose this may have planned what comes after it. A
+            # planned choice is taken up at once, with no model call: at three
+            # seconds a call a chef that asked after every goal stood still for
+            # most of a twenty-second round. Nothing is taken up while a decision
+            # is in flight -- that decision will replace the plan when it lands.
+            following = self._controller.next_planned()
+            if following is not None:
+                self._seat.apply(following)
+                self._controller.diagnostics.note(
+                    "agent.next",
+                    subject=self._controller.label,
+                    action=following,
+                    action_name=self._controller.named(following) or "",
+                )
+                self._was_doing = True
+                self._asked_ahead = False
+                return
+            held = self._ahead
+            if held is not None:
+                # The answer asked for while this choice still ran: applied now,
+                # with no wait, which is the whole of what it was asked for.
+                self._ahead = None
+                self._seat.apply(held.action)
+                self._last_action = held.action
+                self._controller.diagnostics.note(
+                    "agent.ahead",
+                    subject=self._controller.label,
+                    action=held.action,
+                    action_name=self._controller.named(held.action) or "",
+                )
+                self._was_doing = True
+                self._asked_ahead = False
+                return
+        if not still:
+            self._woken = True
+            if self._was_doing:
+                self._controller.diagnostics.note(
+                    "agent.finished",
+                    subject=self._controller.label,
+                    chosen=self._controller.history.chosen,
+                    deciding=self._task is not None,
+                )
+        self._was_doing = still
 
     def drain(self) -> None:
         """Apply a decision that finished during the loop's yield, if any."""
@@ -332,26 +506,38 @@ class _AgentSeatDriver:
             Step(tick=info.frame, actions=actions, rewards=rewards, views=views)
         )
 
-    def _start_decision(self) -> None:
+    def _start_decision(self, ahead: bool = False) -> None:
         """Start a background decision, unless one is already in flight.
 
-        A seat that was woken and could not start keeps its wake, so somebody who
-        spoke while the seat was mid-decision is answered on the frame after it
-        returns rather than losing their turn to it.
+        ``ahead`` asks for what follows the current choice rather than what to do
+        now; the answer is held (``_ahead``) until the choice is over. A decision
+        asked for now throws away an answer held for later: the kitchen it was
+        made on is the older one.
+
+        A seat that was woken while a decision was in flight keeps its wake, so
+        the call that reads the message starts on the frame the one in flight
+        returns. Nothing withdraws a call in flight.
         """
         if self._task is not None:
-            # The cadence came round and the last decision has not come back. It is
-            # the reading behind "the partner only moves every few seconds": the
-            # model is slower than the rate the study asked it to decide at, and
-            # nothing else in the run says so.
-            self._controller.diagnostics.note(
-                "agent.busy",
-                subject=self._controller.label,
-                decides_every=self._agent.decides_every,
-            )
+            # The cadence came round, or a partner spoke, and the last decision has
+            # not come back. It is the reading behind "the partner only moves
+            # every few seconds": the model is slower than the rate the study
+            # asked it to decide at, and nothing else in the run says so.
+            if not self._noted_busy:
+                self._controller.diagnostics.note(
+                    "agent.busy",
+                    subject=self._controller.label,
+                    decides_every=self._agent.decides_every,
+                )
+            self._noted_busy = True
             return
+        self._noted_busy = False
         self._woken = False
         self._ever_asked = True
+        if not ahead:
+            self._ahead = None
+        self._asked_ahead = self._asked_ahead or ahead
+        self._task_is_ahead = ahead
         self._task = asyncio.create_task(self._decide(self._build_request()))
 
     async def _decide(self, request: DecisionRequest) -> DecisionOutcome:
@@ -374,6 +560,9 @@ class _AgentSeatDriver:
     def _settle(self, outcome: DecisionOutcome) -> None:
         """Record a decision outcome and set what the seat has chosen.
 
+        It also marks the seat as answered, which is what the seat after it waits
+        for before its own first ask.
+
         A decision that fell back is read through the agent's own ``on_timeout``,
         because the two rules mean different things to a seat that decides at a
         coarser grain than the environment steps:
@@ -393,7 +582,19 @@ class _AgentSeatDriver:
         **action**: a reply nobody could read an action out of may still have said
         something, and dropping it would lose a message the model really produced.
         """
+        self.answered = True
         self.result.decisions.append(outcome)
+        if self._task_is_ahead:
+            # Held for when the current choice is over; what it said is said now,
+            # since talk is about the next stretch and not the next frame. A
+            # fallback is not held: there is nothing in it to follow with.
+            self._task_is_ahead = False
+            if not outcome.used_fallback:
+                self._ahead = outcome
+            said = self._controller.take_message()
+            if said:
+                self.said.append(said)
+            return
         waited = outcome.used_fallback and self._agent.on_timeout is Fallback.WAIT
         if outcome.used_fallback:
             # The seat did not choose this; the rule did. A partner that plays the
@@ -408,6 +609,10 @@ class _AgentSeatDriver:
                 waited_ms=int(self._timeout * 1000),
             )
         self._seat.apply(None if waited else outcome.action)
+        # A decision that landed is a choice that has just started, so a choice that
+        # finishes again is a new event and is written down again.
+        self._was_doing = True
+        self._asked_ahead = False
         if not outcome.used_fallback:
             self._last_action = outcome.action
         said = self._controller.take_message()
@@ -494,29 +699,31 @@ class MultiAgentEpisode:
 
         # The loop steps the model seats first, then the local seats, in one order.
         self._agent_ids = tuple(
-            [seat.agent_id for seat in seats]
-            + [seat.agent_id for seat in self._local]
+            [seat.agent_id for seat in seats] + [seat.agent_id for seat in self._local]
         )
         if len(set(self._agent_ids)) != len(self._agent_ids):
             raise ValueError("each seat must play a distinct environment agent")
 
-        self._drivers = [
-            _AgentSeatDriver(
-                seat=seat,
-                all_agent_ids=self._agent_ids,
-                scheduler=scheduler,
-                env=env,
-                channel_key=channel_key,
-                episode_id=episode_id,
-                interaction_id=interaction_id,
-                episode_generation=episode_generation,
-                new_context=new_context,
-                new_decision_id=new_decision_id,
-                now=now,
-                decision_timeout=decision_timeout,
+        self._drivers: list[_AgentSeatDriver] = []
+        for index, seat in enumerate(seats):
+            self._drivers.append(
+                _AgentSeatDriver(
+                    seat=seat,
+                    all_agent_ids=self._agent_ids,
+                    scheduler=scheduler,
+                    env=env,
+                    channel_key=channel_key,
+                    episode_id=episode_id,
+                    interaction_id=interaction_id,
+                    episode_generation=episode_generation,
+                    new_context=new_context,
+                    new_decision_id=new_decision_id,
+                    now=now,
+                    decision_timeout=decision_timeout,
+                    phase=index * seat.agent.decides_every // len(seats),
+                    after=self._drivers[-1] if self._drivers else None,
+                )
             )
-            for seat in seats
-        ]
 
     async def run(self) -> MultiAgentEpisodeResult:
         """Run the episode to its end and return the shared frames and each seat's run.
@@ -551,16 +758,32 @@ class MultiAgentEpisode:
             seats={driver.result.agent_id: driver.result for driver in self._drivers},
         )
 
-    def post_message(self, *, sender: str, text: str, tick: int | None = None) -> None:
+    def post_message(
+        self,
+        *,
+        sender: str,
+        text: str,
+        tick: int | None = None,
+        label: str | None = None,
+    ) -> None:
         """Hand one chat message to every agent seat the transport says may see it.
 
         A message reaches the seats in the channel it was said on, so each reads it
         in its prompt next decision. Who may see it is the room's decision and not
         this runner's: the transport calls this only for the seats the membership
         admits, which is what keeps a private channel private (W5).
+
+        **The seat that said it is the one seat that does not hear it.** The
+        transport used to drop a message from *any* model seat before it got here,
+        so that a seat was not told its own words -- and at a table of two models
+        neither ever heard the other. Two chefs said "I fill the pot, you plate"
+        past each other for a whole round and each read "(nothing yet)". The author
+        is skipped here, by actor, and everybody else is told.
         """
         for driver in self._drivers:
-            driver.deliver(Message(sender=sender, text=text, tick=tick))
+            if driver.actor_id == sender:
+                continue
+            driver.deliver(Message(sender=sender, text=text, tick=tick, label=label))
 
     async def warm_up(self, new_modelcall_id: Callable[[], str]) -> list[str]:
         """Reach every model seat once before the round, and name the ones that fail.

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from mug.kernel import ArtifactRef, CommandReceipt, CommandTypeRef, compute_digest
@@ -316,15 +316,7 @@ async def _touch(
     now: Callable[[], str],
 ) -> CommandReceipt:
     """Record that a run was heard from, without changing what it has reported."""
-    refreshed = CaptureProgress(
-        run=held.run,
-        parts=held.parts,
-        high_water=held.high_water,
-        closed=held.closed,
-        sealed=held.sealed,
-        updated_at=now(),
-        revision=held.revision,
-    )
+    refreshed = replace(held, updated_at=now())
     return await commit_command(
         context,
         command=_PART_COMMAND,
@@ -435,15 +427,7 @@ async def mark_sealed(
     sweep at once: the second reads a revision that has moved and is refused, rather
     than committing a second capture of the same run.
     """
-    sealed = CaptureProgress(
-        run=progress.run,
-        parts=progress.parts,
-        high_water=progress.high_water,
-        closed=progress.closed,
-        sealed=True,
-        updated_at=now(),
-        revision=progress.revision,
-    )
+    sealed = replace(progress, sealed=True, updated_at=now())
     return await commit_command(
         context,
         command=_PART_COMMAND,

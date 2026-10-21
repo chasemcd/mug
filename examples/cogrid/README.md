@@ -39,7 +39,7 @@ no key and no per-token cost, and no participant's words leave the deployment:
 
 ```bash
 ollama serve
-ollama pull llama3.2
+ollama signin   # the chef runs on gpt-oss:120b-cloud
 uv run uvicorn examples.cogrid.overcooked_llm_chat:app
 ```
 
@@ -257,13 +257,108 @@ seats={CHEF_ONE: Human(), CHEF_TWO: Model(TalkingChef(), text_view=kitchen_as_te
 That is right for an agent that only plays and **wrong** for one that also talks:
 
 ```
-JOB: DELIVER
-SAY: after this I will FETCH_ONION again
+ANALYSIS: the pot is cooking and nobody is set to plate it
+ROLE: PLATER
+SAY: you be the FILLER, I plate and deliver
 ```
 
-The default reads `FETCH_ONION` -- so the partner walks to the crates while telling
-its teammate it is delivering, and the study blames the model. `TalkingChef` reads
-the job only off the `JOB:` line and the words only off the `SAY:` line.
+The default reads `FILLER` -- so the partner walks to the crates while telling its
+teammate it is plating, and the study blames the model. `TalkingChef` reads the role
+only off the `ROLE:` line and the words only off the `SAY:` line.
+
+### A role, not a goal
+
+The model chooses a **role** -- `FILLER`, `PLATER`, `SOLO`, the two passes, `CLEAR` --
+and the planner runs it until the model changes it. A role never ends: the filler
+fetches the next onion during the cook and waits out of the way with it, the
+plater fetches a plate as the pot fills, waits out of the way and moves in the moment
+the soup is ready. A role covers the gap its partner is plainly not covering: a
+plater with empty hands starts an empty pot when the partner holds no onion, and a
+filler with empty hands plates a ready soup when the partner holds no plate. Measured
+without it, after each dish both chefs held `PLATER` over an empty pot and stood three
+to five seconds until the clock asked them again. A goal that ended left the chef
+standing until the model answered,
+and at two to five seconds an answer that was most of a round; with roles the wait
+on the model is zero. The model is asked again when the partner speaks, every three
+seconds while the chef is waiting, and never because the behaviour ran out. Until
+the model has answered at all, a chef fills the pot.
+
+The list the model reads says what the partner is doing, from its hands, and then one
+line a role in one shape: what it would have the chef do next, what it does meanwhile
+when it has nothing to use, or that the partner is on it. It ranks nothing. Led with
+"the roles with work right now", it ranked the roles by the moment -- while the pot
+cooked only `PLATER` had work, so both chefs took it and both went back to `FILLER`
+together at the next look, four times in a round. The rules say a wait is the role
+working, and what to do when both chefs claim one role. The two seats of one agent
+are not asked on the same frame either: the second seat's clock stands half a cadence
+from the first, first ask included, so it reads what the first chose.
+
+A waiting chef stands on a free floor square beside no pot, away from its partner,
+and never on a square its partner needs next (read off the partner's hands: a plate
+goes to a ready pot, an onion to a pot with room). A chef that is in its partner's
+only way steps aside (`in_the_way`). Without this the two locked in a column for the
+rest of a round: the filler on the one square beside the pot, the plater with its
+plate on the neutral square below, each waiting for the square under the other. Two busy chefs can block each other
+too -- soup on the pot square, an onion on the hatch square, each needing the square
+under the other -- and neither is idle, so the higher-numbered chef steps aside
+(`step_aside`) and a blocked chef that does not yield counts as idle, so the clock
+asks the model. What a partner may need next is read off its hands without guessing
+(`plausible`): empty hands may want the crate or the rack, and both are kept clear.
+
+### When it talks
+
+The reply has three lines: `ANALYSIS:` (a few words), `ROLE:`, and `SAY:` -- free
+text to the partner, or `NOTHING`. The prompt says what talk is for: agreeing the
+split of work for the next stretch and changing it when the kitchen changes, not
+announcing each thing done. A line of role names or capitals is not speech and is not
+sent; what a chef says it will do must be its role; the runtime drops a sentence a
+seat has just said.
+
+### A watcher who may write
+
+A participant with no seat watches. By default they read the conversation and
+cannot write into it: no message box. The self-play study names its watchers --
+`Chat("kitchen-talk", watchers="supervisor")` -- so the watcher may write, and the
+chefs read the line as "supervisor (outside the kitchen): ..." and
+are told an instruction from outside outranks the split they agreed. Any message
+wakes a chef whatever it is doing, and the role it holds runs on until the answer
+lands. A chef in the middle of a model call finishes that call; the next call,
+which reads the message, starts on the frame it returns. Nothing withdraws a
+call in flight (withdrawing was tried, to answer one call sooner: at a table of
+two models the first chef to answer a question withdrew the other's call with
+its answer, and the other then read the answer in its record and said nothing).
+The prompt tells the chef the last line of the chat is what it is looking at: a
+line that is not its own and not yet answered, it answers once, and a line its
+own line already follows is done, whoever else answered it too.
+
+An order from outside stands until the same voice lifts it. Told "Stop moving",
+both chefs chose CLEAR within two seconds and then went back to work on the next
+idle ask, three seconds later, because the list said "there is work to take" and
+the order stood eight lines up in the record. Three things changed, all of them
+words: the prompt says an order from outside stands until lifted and that
+standing ready with a plate is not stopped; the CLEAR line in the list reads
+"only when told to; the work left is FILLER" rather than as an invitation; and
+the **last line of the prompt** repeats the last word from outside with its age
+("from a supervisor, 12 seconds ago ... Nothing from outside since"). Measured
+over three rounds of stop, stop, carry on: twelve chef-windows, no drift, both
+back at work within two seconds of "Carry on". The prompt
+keeps one **record**, in order: every message heard and the role
+the chef chose after it (a thought remembers how much of the chat it had read), so
+the model can see what it did about an instruction and judge for itself whether
+that met it. Three separate lists could not say that, and a chef re-read "swap
+roles" as new at every ask and swapped at every ask.
+
+### A face beside each chef's lines
+
+`Chat("kitchen-talk", icons={"0": "blue-chef", "1": "green-chef"})` puts each
+chef's picture beside their name in the transcript. The keys are what the screen
+calls a speaker -- the seat's own word, the same "0" and "1" the labels show -- and
+the values name pictures the study already declares for its pages
+(`sprites.CHEF_ICONS`, the blue and the green hat). The delivery carries the
+names and the client looks each up in the asset table the drawing reads, so no
+study writes an address; a name no asset declares is refused when the study is
+built. A participant who plays a seat sees the seat's face by their own lines
+too.
 
 ### Three rounds, one conversation
 

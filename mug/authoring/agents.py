@@ -94,11 +94,37 @@ class History:
 
     The runtime records every transition and hands the agent this view. ``last``
     returns the most recent steps (oldest first); ``actions_of`` returns one
-    player's moves in order.
+    player's moves in order, and ``chosen`` is what this agent itself last decided.
     """
 
     def __init__(self, steps: Sequence[Step] | None = None) -> None:
         self._steps: list[Step] = list(steps or [])
+        self._chosen: str | None = None
+
+    @property
+    def chosen(self) -> str | None:
+        """What this agent last decided, by the name it chose it under.
+
+        It is the name from ``decides_among``, not the position -- a position is a
+        name that means nothing on its own. It is ``None`` before the first
+        decision of an episode.
+
+        **It is what the model last said, not what the seat holds now.** A decision
+        the model made and a rule could not read is not recorded here; the last one
+        it really made stands. That is the honest answer to the question a prompt
+        asks with it -- "last time you said X" -- and a study that wants to know
+        whether X is still worth doing reads the game for that, because only the
+        study knows what X meant.
+
+        The steps beside it say what every seat *did*; this says what this seat
+        *decided*, which for an agent that decides at a coarser grain than the
+        environment steps is not in the steps at all.
+        """
+        return self._chosen
+
+    def chose(self, name: str | None) -> None:
+        """Record what this agent decided (the runtime calls this; the author reads)."""
+        self._chosen = name
 
     def append(self, step: Step) -> None:
         """Record one more step (the runtime calls this; the author reads)."""
@@ -121,12 +147,30 @@ class Message:
 
     ``sender`` is a player id (a human partner or another agent). ``tick`` is the
     game step the message was sent at, or ``None`` when the channel keeps no tick.
+    ``label`` is set when the sender is **not in the game**: a participant who
+    watches it and was allowed to write. It is the study's word for such a
+    participant ("supervisor", "stakeholder"), so a prompt can say where the
+    words came from and a model can weigh them as the study means it to. A
+    message from a partner in the game carries none.
+
+    ``answered`` is set by the runtime once a decision that read this message has
+    landed. It lets a prompt tell a new instruction from one already acted on: a
+    model that re-read "swap roles" at every ask swapped at every ask.
     """
 
-    def __init__(self, *, sender: str, text: str, tick: int | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        sender: str,
+        text: str,
+        tick: int | None = None,
+        label: str | None = None,
+    ) -> None:
         self.sender = sender
         self.text = text
         self.tick = tick
+        self.label = label
+        self.answered = False
 
 
 class Transcript:
@@ -166,10 +210,23 @@ class Thoughts:
 
     def __init__(self, items: Sequence[str] | None = None) -> None:
         self._items: list[str] = list(items or [])
+        self._heard: list[int] = [0] * len(self._items)
 
-    def append(self, text: str) -> None:
-        """Carry one more thought forward (the runtime calls this)."""
+    def append(self, text: str, *, heard: int = 0) -> None:
+        """Carry one more thought forward (the runtime calls this).
+
+        ``heard`` is how many chat messages the decision that produced this
+        thought had read. It is what lets a prompt put each message in its
+        place among the seat's own decisions, so the model can see what it did
+        after an instruction and judge for itself whether that met it.
+        """
         self._items.append(text)
+        self._heard.append(heard)
+
+    def heard_by(self, n: int) -> list[tuple[str, int]]:
+        """Return the last ``n`` thoughts with how many messages each had read."""
+        pairs = list(zip(self._items, self._heard, strict=True))
+        return pairs[-n:] if n < len(pairs) else pairs
 
     @property
     def latest(self) -> str | None:
@@ -190,7 +247,8 @@ class LLMAgent:
     Set ``provider`` and ``model`` as class attributes. Set ``secret`` (the
     credential name, bound at deploy) for a hosted provider; leave it unset for a
     local provider that needs no key, such as ``Provider.OLLAMA``. ``decides_every``,
-    ``on_timeout``, ``answers_within``, and ``temperature`` are optional. Override
+    ``acts_every``, ``on_timeout``, ``answers_within``, and ``temperature`` are
+    optional. Override
     ``get_prompt`` to build the whole prompt. Optionally override
     ``available_actions`` (defaults to the env's legal actions), ``parse_reply``
     (defaults to the last name in the reply), and ``reflect`` (defaults to carrying
@@ -205,7 +263,18 @@ class LLMAgent:
 
     - ``decides_among`` -- the names this agent chooses between;
     - ``carry_out`` -- one environment action that carries the choice forward, asked
-      once for every frame the seat is read.
+      once for every frame the seat is read;
+    - ``still_doing`` -- whether the choice has anything left to do. A choice that
+      lasts finishes, and a seat that is not told so goes on carrying out a job it
+      has already done until its cadence comes round.
+
+    ``decides_every`` and ``acts_every`` are two different clocks and a study that
+    decides at a coarser grain needs both. ``decides_every`` is how often the model
+    is **asked**; ``acts_every`` is how often the choice it gave is **carried out**,
+    and on a grid one frame apart is a chef crossing the kitchen in the time a
+    person crosses a fifth of it. Every other seat on a grid already has this frame
+    skip -- the scripted partners act every fifth frame -- and a model seat without
+    it moves six times faster than the partner it is meant to look like.
 
     ``available_actions`` is **not** either of those. It stays the environment's own
     action names, because it is what the runtime names every seat's moves with when
@@ -217,9 +286,19 @@ class LLMAgent:
     model: str
     secret: str | None = None
     decides_every: int = 1
+    acts_every: int = 1
     on_timeout: Fallback = Fallback.REPEAT_LAST
     answers_within: float = 1.0
     temperature: float | None = None
+    # How hard a reasoning model thinks before it answers: "off", "low", "medium"
+    # or "high", or None for the provider's own default. A model that reasons at
+    # length spends the whole reply budget thinking and answers nothing -- measured
+    # on gpt-oss:120b, every third reply at the default and none at "low" -- and
+    # a study that asks for an ANALYSIS line has already said how much to think.
+    reasoning: str | None = None
+    # Whether the seat asks for what follows a choice while the choice still runs.
+    # Right for goals that end; pointless for a role that runs until changed.
+    plans_ahead: bool = True
 
     def get_prompt(
         self,
@@ -293,6 +372,35 @@ class LLMAgent:
         """
         return chosen
 
+    def still_doing(self, env: Any, agent_id: str, chosen: int | None) -> bool:
+        """Whether what this seat last chose still has anything left to do.
+
+        A choice that lasts is finished at some point -- the onion is in the pot,
+        the soup is delivered, the lane is clear -- and only the study knows when.
+        Until it says so, the seat goes on carrying out a choice that is done: the
+        shipped kitchen's chef fetched its onion on the first frame of a job and
+        then pressed the pickup button at the crate for every frame after it, until
+        the cadence came round.
+
+        Answer ``False`` and the seat asks the model again on the next frame,
+        whatever its cadence says, exactly as it does for somebody who spoke to it.
+        A seat already deciding does not start another decision, so a choice that
+        stays finished for a hundred frames buys **one** more decision and not a
+        hundred: the cost is one extra call for each decision the seat makes, and
+        there is no way to write this method that turns it into a loop.
+
+        ``chosen`` is the position in ``decides_among`` of what the seat holds, and
+        is ``None`` when it holds nothing (before the first decision, or after one
+        that fell back under ``Fallback.WAIT``). Nothing to do is the default answer
+        for that: a seat with no choice has nothing to finish.
+
+        The default is that a choice is never finished, which is right for an agent
+        deciding one environment action -- an action lasts one frame and the next
+        decision replaces it -- and is what every agent did before a choice could
+        outlive the frame it was made on.
+        """
+        return True
+
     def parse_reply(self, reply: str, env: Any, agent_id: str) -> int | None:
         """Turn the model's reply into a choice, or None to fall back.
 
@@ -320,6 +428,19 @@ class LLMAgent:
         next step. Override to keep only a plan or a summary.
         """
         return reply
+
+    def parse_plan(self, reply: str, env: Any, agent_id: str) -> list[int]:
+        """Turn the reply into the choices to carry out in order, first first.
+
+        The default is one choice, ``parse_reply``'s. An agent that plans further
+        ahead returns several: the seat carries them out one after another, each
+        until ``still_doing`` says it is over, and asks the model again only when
+        the plan runs out -- or when somebody speaks, which is a reason to plan
+        again. A model that costs three seconds a call then buys three goals for
+        one wait instead of standing still through three.
+        """
+        chosen = self.parse_reply(reply, env, agent_id)
+        return [] if chosen is None else [chosen]
 
     def say(self, reply: str, env: Any, agent_id: str) -> str | None:
         """Return what to say on the chat channel, or None to say nothing.

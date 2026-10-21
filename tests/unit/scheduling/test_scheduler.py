@@ -239,3 +239,38 @@ async def test_a_retry_replays_the_recorded_result() -> None:
     assert second.replayed is True
     assert second.result.outcome == "produced"
     assert len(calls) == 1  # the replay did not run the controller again
+
+
+async def test_a_controller_that_hangs_is_abandoned_at_the_deadline() -> None:
+    """The seat is not held past its deadline by a call that never returns.
+
+    Checking the clock only after the controller returned left a chef held for
+    the thirty seconds of an HTTP timeout, past a twenty-second deadline, while
+    the kitchen stood. The wait is bounded on the wall clock and the seat falls
+    back at the deadline.
+    """
+    import asyncio
+    import time
+
+    store, factory = InMemoryStore(), _Factory()
+    real = lambda: datetime.now(timezone.utc)  # noqa: E731
+    deadline = (real() + timedelta(seconds=0.2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    request = _request().model_copy(update={"deadline": deadline})
+
+    async def hangs(_: DecisionContext) -> int:
+        await asyncio.sleep(30)
+        return 2
+
+    started = time.monotonic()
+    outcome = await _scheduler(store, real).decide(  # type: ignore[arg-type]
+        request=request,
+        observation=[0.0],
+        controller=hangs,
+        new_context=factory,
+        last_action=5,
+    )
+
+    assert time.monotonic() - started < 2.0, "the seat was held past its deadline"
+    assert outcome.result.outcome == "timed-out"
+    assert outcome.used_fallback is True
+    assert outcome.action == 5

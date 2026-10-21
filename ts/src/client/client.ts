@@ -39,9 +39,11 @@ import {
 import {
   ChatScreen,
   clearKeepingHead,
+  paneBody,
   ComparisonDelivery,
   ComparisonScreen,
   Delivery,
+  ChatDelivery,
   FormDelivery,
   ContentDelivery,
   GameDelivery,
@@ -69,6 +71,38 @@ function sizeOf(size?: readonly number[]): readonly [number, number] {
   }
   const [wide, tall] = size as [number, number];
   return wide > 0 && tall > 0 ? [wide, tall] : DRAWN_AT;
+}
+
+/**
+ * How narrow the game's pane may be made: a reading column. The game is what the
+ * participant is here to do, so its pane is the one across the middle of the page
+ * and the conversation is the rail beside it. The floor is a reading column
+ * because a **caption** is in this pane as well, and the study's instructions in
+ * a strip are read a word at a time. The picture is **not** made larger to fill
+ * it -- a drawing is drawn at the size the study said, and the sprites in it are
+ * painted at one size -- it is put in the middle of what the pane has.
+ */
+const GAME_FLOOR_REM = 44;
+
+/**
+ * How narrow the conversation may be made. Below this a transcript is a column of
+ * single words, which is worse than a smaller picture beside it. `app.css` writes
+ * the same number into `.panes`, so the width the picture is measured against and
+ * the width the transcript is given are one number.
+ */
+const RAIL_MIN_REM = 21;
+
+/**
+ * How wide the conversation is worth making. It is a rail beside the game, and
+ * past this a transcript is not easier to read: it is two bubbles a long way
+ * apart. `app.css` carries the same three numbers.
+ */
+const RAIL_MAX_REM = 28;
+
+/** The conversation's floor in pixels, at the reader's own root font size. */
+function rail(): number {
+  const root = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return RAIL_MIN_REM * (root || 16);
 }
 
 /** A target for keyboard listeners; the browser `window` satisfies it. */
@@ -127,6 +161,9 @@ export class ParticipantClient {
     body: HTMLElement;
     size: readonly [number, number];
   } | null = null;
+  // What is watching the box the picture is drawn in, so the picture is fitted
+  // again when **that** changes size and not only when the window does.
+  private watchingRoom: ResizeObserver | null = null;
   private readonly pressed = new Set<string>();
   // The two panes of a composed activity, or null when the activity is one screen.
   private panes: Panes | null = null;
@@ -232,6 +269,7 @@ export class ParticipantClient {
             message.author === 'you' ? 'you' : 'them',
             message.text,
             message.channel,
+            message.author_name,
           ),
         onChatPending: () => {
           this.report('waiting for a reply', true);
@@ -374,9 +412,9 @@ export class ParticipantClient {
     } else if (delivery.kind === 'chat') {
       // A conversation is its own activity kind. The mode on a game is the older
       // spelling and still arrives, so both reach the same screen.
-      this.startChat();
+      this.startChat(undefined, true, (delivery as ChatDelivery).icons ?? {});
     } else if (delivery.kind === 'game' && (delivery as GameDelivery).mode === 'chat') {
-      this.startChat();
+      this.startChat(undefined, true, (delivery as GameDelivery).icons ?? {});
     } else if (delivery.kind === 'game' && (delivery as GameDelivery).chat) {
       void this.startComposed(delivery as GameDelivery);
     } else if (delivery.kind === 'game') {
@@ -414,13 +452,20 @@ export class ParticipantClient {
   }
 
   private mountCanvas(caption?: string, size?: readonly number[]): void {
-    const app = clearKeepingHead(this.gameHost());
+    const host = clearKeepingHead(this.gameHost());
+    // A composed activity's pane holds what is in it in a body of its own, the
+    // same as the bundled client does, so the one stylesheet the two clients
+    // share lays out one shape rather than two. Without it the pane's own rules
+    // -- the padding, the scrolling, and where the picture sits in the room the
+    // pane has -- reached one client and not the other.
+    const app = this.panes === null ? host : paneBody(host);
     // What the participant reads while they play is the study's to write. The
     // client used to ship one study's instructions to every study it ran.
     if (caption !== undefined && caption !== '') {
       const legend = document.createElement('div');
       legend.dataset['testid'] = 'game-caption';
-      legend.style.margin = '0 0 0.5rem';
+      // Centred in the pane like the picture under it, so the two line up.
+      legend.style.margin = '0 auto 0.5rem';
       legend.style.maxWidth = '600px';
       legend.style.textAlign = 'left';
       renderMarkdown(legend, caption, this.assets);
@@ -450,6 +495,10 @@ export class ParticipantClient {
     const container = document.createElement('div');
     container.style.position = 'relative';
     container.style.maxWidth = '100%';
+    // In the middle of whatever the pane has. A picture smaller than the floor
+    // its pane is held to would otherwise sit against the left edge with the
+    // slack beside it, which reads as a picture that failed to fill its box.
+    container.style.marginInline = 'auto';
     container.appendChild(canvas);
     app.appendChild(container);
     this.gameContainer = container;
@@ -460,6 +509,16 @@ export class ParticipantClient {
     this.fitting = { canvas, container, body: app, size: drawn };
     this.fitCanvas();
     window.addEventListener('resize', this.onResize);
+    // The picture is fitted to the box it is in, and that box changes size for
+    // reasons the **window** never hears about: the line that says where the
+    // keyboard is appears under the panes and takes 19 pixels off them, a picture
+    // in the caption arrives, a scrollbar comes or goes. Each one left the
+    // drawing fitted to a pane that is no longer that size, and only the next
+    // time somebody resized the window did it come right.
+    if (typeof ResizeObserver === 'function') {
+      this.watchingRoom = new ResizeObserver(this.onResize);
+      this.watchingRoom.observe(app);
+    }
     this.panes?.useCanvas(canvas);
     this.config.keyTarget.addEventListener('keydown', this.onKeyDown);
     this.config.keyTarget.addEventListener('keyup', this.onKeyUp);
@@ -486,22 +545,21 @@ export class ParticipantClient {
     const style = getComputedStyle(body);
     const sides =
       parseFloat(style.paddingLeft || '0') + parseFloat(style.paddingRight || '0');
-    // What the picture may fill. A pane is a box of its own and says how wide it
-    // is and where it ends; a game that owns the whole screen is bounded by the
-    // **window** instead, because the box it is drawn in is only as large as what
-    // is in it -- so asking it would be asking the picture how big the picture is
-    // allowed to be, and it would keep whatever size it already had.
+    // What the picture may fill. Neither answer comes from the box the picture is
+    // in, because that box is sized by the picture: a game that owns the screen
+    // is bounded by the **window**, and a game in a pane by the **frame** the two
+    // panes are laid out in, less what the conversation is owed. Asking the box
+    // would be asking the picture how big the picture is allowed to be, and it
+    // would keep whatever size it already had.
     const box = container.getBoundingClientRect();
     const room =
       this.panes === null
         ? Math.max(160, window.innerWidth - box.left - sides)
-        : Math.max(160, body.clientWidth - sides);
-    const floor =
+        : Math.max(160, this.paneRoom(this.panes, body, sides));
+    const tall =
       this.panes === null
-        ? window.innerHeight - 24
-        : body.getBoundingClientRect().bottom -
-          parseFloat(style.paddingBottom || '0');
-    const tall = Math.max(120, floor - box.top);
+        ? Math.max(120, window.innerHeight - 24 - box.top)
+        : Math.max(120, this.paneTall(body, container));
     // One scale for both sides, so a picture that has to shrink keeps its shape.
     const part = Math.min(1, room / size[0], tall / size[1]);
     const wide = Math.round(size[0] * part);
@@ -509,6 +567,17 @@ export class ParticipantClient {
     container.style.width = `${wide}px`;
     canvas.style.width = `${wide}px`;
     canvas.style.height = `${high}px`;
+    // The pane is now held to the picture, and the conversation is given the width
+    // the picture does not want. A kitchen of 225 by 180 in a pane that took half
+    // a wide screen was a small picture in a large empty box, with the transcript
+    // beside it squeezed to its floor -- and the transcript is half of what a
+    // talking study is.
+    if (this.panes !== null) {
+      this.holdPaneToPicture(
+        this.panes,
+        wide + this.inset(this.panes, body, sides),
+      );
+    }
     // The canvas holds real device pixels, so the picture is drawn at the size it
     // is shown at rather than blown up from a smaller one. It is capped, because
     // past two the pixels cost memory and nobody can see them.
@@ -517,6 +586,93 @@ export class ParticipantClient {
       Math.round(wide * density),
       Math.round(high * density),
     );
+  }
+
+  /**
+   * Everything between the picture and the outside of the pane it is in: the
+   * pane's border, the body's padding, and the body's scrollbar when it has one.
+   */
+  private inset(panes: Panes, body: HTMLElement, sides: number): number {
+    const pane = panes.game;
+    return (
+      pane.offsetWidth -
+      pane.clientWidth +
+      (body.offsetWidth - body.clientWidth) +
+      sides
+    );
+  }
+
+  /**
+   * How tall the picture may be drawn inside its pane: the body, less its padding
+   * and less everything in it that is **not** the picture.
+   *
+   * It is measured this way for the same reason the width is, and the reason is
+   * sharper down than across: what is in this pane is centred, so a picture that
+   * shrank would move down, its own top would say there was less room than
+   * before, and it would shrink again.
+   *
+   * Measured from the picture the fit still **settles**, because half the error
+   * is taken off on each pass and the box below watches for the change and runs
+   * it again. That is not the same as being right: it is a damped oscillation
+   * leaning on a safety net, and the net is there for a caption's picture
+   * arriving, not for solving an equation the fit should not have written.
+   */
+  private paneTall(body: HTMLElement, container: HTMLElement): number {
+    const style = getComputedStyle(body);
+    let used = 0;
+    for (const child of Array.from(body.children)) {
+      if (child === container) {
+        continue;
+      }
+      const its = getComputedStyle(child);
+      used +=
+        child.getBoundingClientRect().height +
+        parseFloat(its.marginTop || '0') +
+        parseFloat(its.marginBottom || '0');
+    }
+    const room =
+      body.clientHeight -
+      parseFloat(style.paddingTop || '0') -
+      parseFloat(style.paddingBottom || '0');
+    return room - used;
+  }
+
+  /**
+   * How wide the picture may be drawn inside its pane.
+   *
+   * It is measured from the **frame**, and never from the pane, because the pane
+   * is about to be held to the width of what is in it: asking the pane would be
+   * asking the picture how large the picture is allowed to be, and the answer
+   * would be whatever size it already had. A picture that had to shrink once
+   * would then never grow back.
+   */
+  private paneRoom(panes: Panes, body: HTMLElement, sides: number): number {
+    const style = getComputedStyle(panes.frame);
+    const inner =
+      panes.frame.clientWidth -
+      parseFloat(style.paddingLeft || '0') -
+      parseFloat(style.paddingRight || '0');
+    const taken = this.inset(panes, body, sides);
+    if (!panes.beside) {
+      return inner - taken;
+    }
+    const gap = parseFloat(style.columnGap || '0') || 0;
+    return inner - gap - rail() - taken;
+  }
+
+  /**
+   * Hold the game's column to the picture, but never below the floor.
+   *
+   * Both columns carry one, so neither pane is squeezed to nothing by what is in
+   * the other.
+   */
+  private holdPaneToPicture(panes: Panes, width: number): void {
+    if (!panes.beside) {
+      return;
+    }
+    panes.frame.style.gridTemplateColumns =
+      `minmax(${GAME_FLOOR_REM}rem, ${Math.round(width)}px) ` +
+      `minmax(${RAIL_MIN_REM}rem, ${RAIL_MAX_REM}rem)`;
   }
 
   // A pre-roll countdown after the participant continues, so the episode does not
@@ -633,7 +789,11 @@ export class ParticipantClient {
   // A chat activity owns the socket the way a game does, but the participant
   // writes rather than plays: the screen posts each message and shows the reply
   // the mount sends back. Ending the conversation is what advances the flow.
-  private startChat(host?: HTMLElement): void {
+  private startChat(
+    host?: HTMLElement,
+    writes = true,
+    icons: Record<string, string> = {},
+  ): void {
     this.chat = renderChat(
       host ?? this.config.app,
       {
@@ -649,6 +809,9 @@ export class ParticipantClient {
         onSkip: () => this.session.sendChatCandidateSkip(),
       },
       host !== undefined,
+      writes,
+      icons,
+      (name) => this.assets.url(name),
     );
     if (this.chatChannels.length > 0) {
       this.chat.channels(this.chatChannels, this.chatSeat);
@@ -671,10 +834,14 @@ export class ParticipantClient {
   ): Promise<void> {
     if (!again || !this.panes) {
       const placement = delivery.chat?.placement ?? 'beside';
-      this.panes = renderPanes(this.config.app, placement, () =>
-        this.releaseKeys(),
+      this.panes = renderPanes(
+        this.config.app,
+        placement,
+        () => this.releaseKeys(),
+        delivery.plays !== false,
+        delivery.writes !== false,
       );
-      this.startChat(this.panes.chat);
+      this.startChat(this.panes.chat, delivery.writes !== false, delivery.chat?.icons ?? {});
     }
     if (delivery.mode === 'browser') {
       await this.startBrowserGame(delivery);
@@ -737,6 +904,8 @@ export class ParticipantClient {
     this.config.keyTarget.removeEventListener('keydown', this.onKeyDown);
     this.config.keyTarget.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('resize', this.onResize);
+    this.watchingRoom?.disconnect();
+    this.watchingRoom = null;
     this.fitting = null;
     this.pressed.clear();
     this.renderer = null;

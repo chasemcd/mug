@@ -36,7 +36,7 @@ every other runtime in this layer does.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, cast
 
@@ -288,13 +288,7 @@ class DurableRendezvous:
             found = await self.room(room_handle)
             if found is None or found.closed:
                 return
-            closed = SharedRoom(
-                room_handle=found.room_handle,
-                group_key=found.group_key,
-                owner_node=found.owner_node,
-                members=found.members,
-                closed=True,
-            )
+            closed = replace(found, closed=True)
             if await self._write_room(closed, expected=revision):
                 return
 

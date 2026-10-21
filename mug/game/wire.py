@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, Protocol, cast
 
@@ -51,7 +52,33 @@ class PeerLinkClosed(RuntimeError):
     """A peer link closed or failed before the mesh node stopped."""
 
 
+@dataclass(frozen=True)
+class ReadyPacket:
+    """One peer's word that its engine is booted and its first frame is next.
+
+    The server releases the start barrier when every peer has *reported* ready,
+    and each peer then boots its engine. How long that takes is the peer's own:
+    two browsers on one machine were measured booting 360 ms apart, and each one
+    started its frame clock the moment it finished. The two clocks then ran that
+    far apart for the whole episode -- five frames, past the input delay -- so the
+    early peer predicted every key change the late one made and rolled back
+    seventeen times on a link that lost nothing.
+
+    So the peers agree to start over the data channel, after the boot. A peer
+    repeats this mark until it has heard every other peer -- by this mark, or by an
+    input packet, which proves the same thing -- and only then plays frame zero.
+    It carries nothing but the sender: the engine never sees it.
+    """
+
+    sender: str
+
+
 # -- the packet codec ----------------------------------------------------------
+
+
+def encode_ready(packet: ReadyPacket) -> dict[str, Any]:
+    """Encode one ready mark as a json-able wire message."""
+    return {"kind": "ready", "sender": packet.sender}
 
 
 def encode_input(packet: InputPacket) -> dict[str, Any]:
@@ -141,11 +168,17 @@ def _decode_input(message: Mapping[str, Any]) -> InputPacket:
     )
 
 
-def decode(message: Mapping[str, Any]) -> InputPacket | HashPacket | EndPacket:
-    """Decode and validate one closed peer-engine packet."""
+WirePacket = InputPacket | HashPacket | EndPacket | ReadyPacket
+
+
+def decode(message: Mapping[str, Any]) -> WirePacket:
+    """Decode and validate one closed peer packet."""
     kind = message.get("kind")
     if kind == "input":
         return _decode_input(message)
+    if kind == "ready":
+        _closed_fields(message, {"kind", "sender"})
+        return ReadyPacket(sender=_sender(message))
     if kind == "hash":
         _closed_fields(message, {"kind", "sender", "frame_number", "state_hash"})
         raw = message.get("state_hash")
@@ -253,8 +286,11 @@ class PeerNode:
                 self._engine.receive_input(packet)
             elif isinstance(packet, HashPacket):
                 self._engine.receive_hash(packet)
-            else:
+            elif isinstance(packet, EndPacket):
                 self._engine.receive_end(packet)
+            # A ready mark is the browser peers' start agreement. This node is
+            # driven tick by tick by its caller, so it has nothing to wait for and
+            # lets the mark pass.
 
     async def tick(self) -> None:
         """Run one frame: drain, submit the local input, advance, gossip.
@@ -406,9 +442,12 @@ __all__ = [
     "PeerLink",
     "PeerLinkClosed",
     "PeerNode",
+    "ReadyPacket",
     "SeatAction",
+    "WirePacket",
     "decode",
     "encode_end",
     "encode_hash",
     "encode_input",
+    "encode_ready",
 ]

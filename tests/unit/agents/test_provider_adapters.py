@@ -15,6 +15,7 @@ answers, so the suite never depends on a network.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import socket
 from typing import Any
@@ -536,3 +537,88 @@ async def test_a_live_ollama_runner_answers() -> None:
     assert isinstance(completion.output, dict)
     assert isinstance(completion.output["text"], str)
     assert completion.output["text"]
+
+
+class _Overlapping:
+    """A transport that records how many requests it holds open at once."""
+
+    def __init__(self) -> None:
+        self.open = 0
+        self.most = 0
+
+    async def __call__(self, request: HttpRequest) -> HttpResponse:
+        self.open += 1
+        self.most = max(self.most, self.open)
+        await asyncio.sleep(0.01)
+        self.open -= 1
+        return HttpResponse(status=200, body=dict(_OLLAMA_REPLY))
+
+
+async def test_ollama_is_never_asked_two_things_at_once() -> None:
+    """Two seats deciding at the same moment reach the runner one after the other.
+
+    Measured on Ollama 0.32 with llama3.2: two requests arriving together made the
+    runner answer one of them, about one time in four, with a row of question
+    marks and no token counts; one at a time, never. The lock is per runner, so
+    two adapters to one runner share it.
+    """
+    transport = _Overlapping()
+    one = OllamaAdapter(base_url="http://localhost:11434", transport=transport)
+    two = OllamaAdapter(base_url="http://localhost:11434", transport=transport)
+    replies = await asyncio.gather(*(who(_call()) for who in (one, two, one, two)))
+
+    assert all(reply.outcome == "completed" for reply in replies)
+    assert transport.most == 1, (
+        f"{transport.most} requests were open against one runner at once"
+    )
+
+
+async def test_a_countless_row_of_question_marks_is_a_runner_fault() -> None:
+    """The runner's garbage reply is an error a retry can answer, not words said."""
+    garbage = {
+        "model": "llama3.2",
+        "message": {"role": "assistant", "content": "?" * 31},
+    }
+    adapter = OllamaAdapter(
+        base_url="http://localhost:11434", transport=_Transport(body=garbage)
+    )
+    reply = await adapter(_call())
+
+    assert reply.outcome == "error", f"garbage was handed on as {reply!r}"
+    assert reply.error_class == "provider-error"
+    assert reply.retryable is True
+
+
+async def test_ollama_is_told_how_hard_to_think_when_the_agent_says() -> None:
+    """The payload's reasoning level becomes Ollama's ``think``; unset, nothing."""
+    transport = _Transport(body=_OLLAMA_REPLY)
+    adapter = OllamaAdapter(base_url="http://localhost:11434", transport=transport)
+    for level, expected in (("low", "low"), ("off", False), (None, None)):
+        payload: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}]}
+        if level is not None:
+            payload["reasoning"] = level
+        await adapter(
+            ModelCall(model_selector="gpt-oss:120b", payload=payload, secret=None)
+        )
+        body = transport.requests[-1].json
+        assert body.get("think") == expected, (
+            f"reasoning={level!r} sent {body.get('think')!r}"
+        )
+
+
+async def test_a_cloud_tag_is_serialized_too() -> None:
+    """The cloud service is slower with two requests at once than in turn.
+
+    Measured on gpt-oss:120b-cloud: two mid-round prompts together took 1.7 and
+    2.4 seconds, the same two one after the other 1.1 and 0.8. Every call of one
+    seat overlapped a call of the other in a round, so both paid.
+    """
+    transport = _Overlapping()
+    adapter = OllamaAdapter(base_url="http://localhost:11434", transport=transport)
+    cloud = ModelCall(
+        model_selector="gpt-oss:120b-cloud",
+        payload={"messages": [{"role": "user", "content": "hi"}]},
+        secret=None,
+    )
+    await asyncio.gather(adapter(cloud), adapter(cloud))
+    assert transport.most == 1, "two cloud calls were sent together"

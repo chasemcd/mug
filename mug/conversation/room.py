@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal, Protocol
 
@@ -105,11 +105,25 @@ class RoomMember:
     the connection lease a participant's writes are checked against; a model seat
     has none. ``sink`` is set while a live connection is attached and cleared when
     it goes away, which is what makes a delivery wait for the member to come back.
+    ``name`` is what a participant sees this member called.
     """
 
     actor_id: str
     channels: tuple[str, ...]
     kind: Literal["participant", "model"] = "participant"
+    # What a participant sees this member called. It is the **study's** word: an
+    # actor id is a pseudonymous identifier and no kind of name, and a transcript
+    # of several speakers that labels them all "Them" says who spoke to nobody.
+    #
+    # It never says what a member **is**. Whether the other party is a person or a
+    # model is the study's to disclose and the study's alone, so what goes here is
+    # a name the study wrote, or the environment's own word for the seat -- and a
+    # member with no name keeps the label the screen already gave it.
+    name: str = ""
+    # Whether this participant only watches the game the room is beside. A
+    # watcher's words, when the study lets them write, reach the seats marked as
+    # coming from outside the game, under the study's name for a watcher.
+    watches: bool = False
     lease: ConnectionLease | None = None
     sink: Sink | None = None
     delivered_through: dict[str, int] = field(default_factory=_no_watermarks)
@@ -190,13 +204,23 @@ class ChatRoom:
     # -- membership -------------------------------------------------------------
 
     def add_member(self, member: RoomMember) -> RoomMember:
-        """Place one actor in the room, keeping only the channels the room has."""
-        held = RoomMember(
-            actor_id=member.actor_id,
+        """Place one actor in the room, keeping only the channels the room has.
+
+        The member is copied rather than kept, so that the channels can be cut down
+        to the ones this room declares -- and it is copied with ``replace``, which
+        names only what changes. Naming every field by hand is how a field added
+        later is silently dropped: it does not keep its default, it is thrown away
+        on the way in, and the caller that set it has no way to know. That is what
+        happened to the name a participant sees a speaker called, and every message
+        in a room of three read "Them" while the whole chain that set it worked.
+        """
+        held = replace(
+            member,
             channels=tuple(key for key in member.channels if key in self._declared),
-            kind=member.kind,
-            lease=member.lease,
-            sink=member.sink,
+            # A member joining a room has read nothing in it yet, and the
+            # watermarks are the room's own to keep. Naming it is what stops the
+            # copy sharing the mutable dict of whatever member was handed in.
+            delivered_through={},
         )
         self._members[member.actor_id] = held
         return held
@@ -271,9 +295,7 @@ class ChatRoom:
         if member is None:
             return []
         seen = [
-            message
-            for key in member.channels
-            for message in self._order.get(key, [])
+            message for key in member.channels for message in self._order.get(key, [])
         ]
         seen.sort(key=lambda message: self._arrival.get(message.message_id, 0))
         return seen[-limit:]

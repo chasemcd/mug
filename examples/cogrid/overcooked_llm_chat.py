@@ -22,7 +22,7 @@ at thirty frames a second with a model in it: see ``chef_agent.TalkingChef``.
 Run it with::
 
     ollama serve
-    ollama pull llama3.2
+    ollama signin   # the chef runs on gpt-oss:120b-cloud
     uv run uvicorn examples.cogrid.overcooked_llm_chat:app
 
 Install the environment first: ``uv pip install cogrid==0.3.2``.
@@ -78,7 +78,7 @@ from examples.cogrid.env import (
     render,
 )
 from examples.cogrid.kitchen_text import kitchen_as_text
-from examples.cogrid.sprites import overcooked_assets
+from examples.cogrid.sprites import CHEF_ICONS, overcooked_assets
 from mug.agents.adapters import adapter_for
 from mug.app import build_app_from_env
 from mug.authoring import LLMAgent
@@ -97,10 +97,10 @@ from mug.content import (
 from mug.providers.runtime import ProviderAdapter, SecretResolver
 
 # Where a local runner is, and which model it should use. Both have working
-# defaults, so a reader who has run ``ollama pull llama3.2`` needs to set nothing.
+# defaults, so a reader who has run ``ollama signin`` needs to set nothing.
 _DEFAULT_URL = "http://localhost:11434"
 OLLAMA_URL = os.environ.get("MUG_OLLAMA_URL", _DEFAULT_URL)
-OLLAMA_MODEL = os.environ.get("MUG_OLLAMA_MODEL", "llama3.2")
+OLLAMA_MODEL = os.environ.get("MUG_OLLAMA_MODEL", "gpt-oss:120b-cloud")
 
 # The kitchen both this study and the trained-partner study cook in. One layout is
 # what makes three rounds about the pair rather than about the room.
@@ -124,7 +124,7 @@ COOKING: dict[str, Any] = {
     "scene": overcooked_scene(LAYOUT),
     "hud": kitchen_hud,
     "caption": pages.IN_GAME_WITH_TALK,
-    "size": kitchen_size(LAYOUT),
+    "size": kitchen_size(LAYOUT, scale=2),
 }
 
 GREETING = (
@@ -193,16 +193,16 @@ def overcooked_llm_chat_study(
             # prompt in round three.
             episodes=rounds,
             between=pages.BETWEEN_ROUNDS_TALKING,
-            chat=Chat("kitchen-talk", greeting=GREETING, max_messages=200),
+            chat=Chat(
+                "kitchen-talk", greeting=GREETING, max_messages=200, icons=CHEF_ICONS
+            ),
             **COOKING,
         ),
         Form(
             "post-survey",
             Likert("understood", "My partner understood what I asked for.", scale=7),
             Likert("helped", "Talking to my partner helped us cook.", scale=7),
-            Likert(
-                "changed", "My partner changed what it did after I asked.", scale=7
-            ),
+            Likert("changed", "My partner changed what it did after I asked.", scale=7),
             Text(
                 "reasoning",
                 "What did you say to your partner, and did it work? (optional)",

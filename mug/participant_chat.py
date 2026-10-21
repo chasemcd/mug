@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol, cast
@@ -269,6 +269,13 @@ class ChatSpec:
     elicit_preference: Elicit | None = None
     speaker: Model | None = None
     speakers: tuple[Model, ...] = field(default_factory=_no_speakers)
+    # What a participant who only watches the game is called when they write. None
+    # means a watcher reads and does not write, which is the default: a message
+    # from outside the game is an intervention, and a study says so by naming it.
+    watchers: str | None = None
+    # A picture beside a speaker's name, by what the screen calls them: the
+    # name of a declared asset, resolved by the client's own asset table.
+    icons: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.participants < 1:
@@ -647,20 +654,39 @@ def _frame_channel(frame: dict[str, Any], allowed: Sequence[str]) -> str | None:
 
 
 async def _send_chat(
-    websocket: WebSocket, message: ChatMessage, text: str, *, mine: bool
+    websocket: WebSocket,
+    message: ChatMessage,
+    text: str,
+    *,
+    mine: bool,
+    name: str = "",
 ) -> None:
-    """Push one chat message to the participant, with its text and its order."""
+    """Push one chat message to the participant, with its text and its order.
+
+    ``name`` is what the screen calls the author. It is the study's own word for
+    that member, and it is what a conversation of more than two needs: a room where
+    every message that is not yours is labelled the same thing is a transcript that
+    says who spoke to nobody. A member with no name is sent none, and the screen
+    keeps the label it already had.
+    """
     await websocket.send_json(
         {
             "type": "chat",
             "message_id": message.message_id,
             "author_actor_id": message.author_actor_id,
+            "author_name": name,
             "channel": message.channel_key,
             "sequence": message.sequence,
             "author": "you" if mine else "them",
             "text": text,
         }
     )
+
+
+def _named(room: ChatRoom, actor_id: str) -> str:
+    """Return what the screen calls one member of a room, or nothing."""
+    member = room.member(actor_id)
+    return "" if member is None else member.name
 
 
 # -- the model turn ---------------------------------------------------------------
@@ -810,9 +836,7 @@ async def _take_turns(
 # -- the elicited turn ------------------------------------------------------------
 
 
-def _elicited(
-    spec: ChatSpec, gateway: Gateway | None, prompt_message_id: str
-) -> bool:
+def _elicited(spec: ChatSpec, gateway: Gateway | None, prompt_message_id: str) -> bool:
     """Return whether this turn asks the participant to choose between replies.
 
     A study that wrote no elicitation never elicits, and one mounted without a
@@ -826,9 +850,9 @@ def _elicited(
     return elicits(gateway, spec.elicit_preference, prompt_message_id)
 
 
-def _elicit_seats(spec: ChatSpec, elicit: Elicit, seats: Sequence[ChatSeatSpec]) -> (
-    list[tuple[ChatSeatSpec, int]]
-):
+def _elicit_seats(
+    spec: ChatSpec, elicit: Elicit, seats: Sequence[ChatSeatSpec]
+) -> list[tuple[ChatSeatSpec, int]]:
     """Return the seats that answer an elicited turn, and how many replies each writes.
 
     A study that named seats compares those seats: each writes one reply, and the
@@ -860,7 +884,11 @@ async def _compose_candidates(
     composed = await asyncio.gather(
         *(
             _compose_seat_candidates(
-                run, spec, seat, turns=seat_turns, new_context=new_context,
+                run,
+                spec,
+                seat,
+                turns=seat_turns,
+                new_context=new_context,
                 prompt_text=prompt_text,
             )
             for (seat, _), seat_turns in zip(plan, turns, strict=True)
@@ -937,9 +965,7 @@ async def _publish_candidates(
             # reader of the unchosen branch has the text and not only the digest.
             artifact_id = await _stage_text(durable, reply.message.message_id, text)
             staged.append((reply.message.message_id, artifact_id))
-        published.append(
-            (seat, reply, Candidate(reply.message, text, seat.actor_id))
-        )
+        published.append((seat, reply, Candidate(reply.message, text, seat.actor_id)))
     if durable is not None and run.state is not None and staged:
         await _commit_state(
             run,
@@ -1007,7 +1033,11 @@ async def _elicit_turn(
     if not plan:
         return False
     written = await _compose_candidates(
-        run, spec, plan, new_context=new_context, new_id=new_id,
+        run,
+        spec,
+        plan,
+        new_context=new_context,
+        new_id=new_id,
         prompt_text=prompt_text,
     )
     if not written:
@@ -1017,12 +1047,19 @@ async def _elicit_turn(
         await _notice(websocket, "no-reply", _NO_REPLY)
         return True
     if not await _may_publish(
-        run, durable, visit_id=visit_id, store=store, new_context=new_context,
+        run,
+        durable,
+        visit_id=visit_id,
+        store=store,
+        new_context=new_context,
         generation=generation,
     ):
         return True
     published = await _publish_candidates(
-        run, spec, durable, written,
+        run,
+        spec,
+        durable,
+        written,
         visit_id=visit_id,
         prompt_message_id=prompt_message_id,
         store=store,
@@ -1032,7 +1069,7 @@ async def _elicit_turn(
     if not published:
         await _notice(websocket, "no-reply", _NO_REPLY)
         return True
-    by_key ={candidate.key: (reply, candidate) for _, reply, candidate in published}
+    by_key = {candidate.key: (reply, candidate) for _, reply, candidate in published}
     elicitation = await open_elicitation(
         gateway=gateway,
         store=store,
@@ -1048,8 +1085,13 @@ async def _elicit_turn(
     if elicitation is not None:
         await websocket.send_json(elicitation.frame())
         chosen = await _take_choice(
-            websocket, elicitation, run,
-            gateway=gateway, store=store, principal=principal, read=read,
+            websocket,
+            elicitation,
+            run,
+            gateway=gateway,
+            store=store,
+            principal=principal,
+            read=read,
         )
     # Only the chosen reply is handed to the room. The rest stay committed to the
     # channel and outside its order, which is what makes them unreachable: nothing
@@ -1167,16 +1209,10 @@ async def _commit_state(
     """
     if durable is None or run.state is None:
         return
-    transcript_id = transcript_id_for(
-        durable.derive, visit_id, durable.occurrence_key
-    )
+    transcript_id = transcript_id_for(durable.derive, visit_id, durable.occurrence_key)
     revision = (run.committed or 0) + 1
     numbered = updated.model_copy(
-        update={
-            "version": VersionStamp(
-                revision=revision, etag=updated.version.etag
-            )
-        }
+        update={"version": VersionStamp(revision=revision, etag=updated.version.etag)}
     )
     if await record_transcript(
         numbered,
@@ -1207,15 +1243,18 @@ async def _restore(
     if state is None or not state.messages:
         return
     for record in history(state):
-        text = (
-            await durable.artifacts.read_artifact(record.artifact_id)
-        ).decode("utf-8")
+        text = (await durable.artifacts.read_artifact(record.artifact_id)).decode(
+            "utf-8"
+        )
         _carry(run, store, record.message_id, text)
         await websocket.send_json(
             {
                 "type": "chat",
                 "message_id": record.message_id,
                 "author_actor_id": record.author_actor_id,
+                # A conversation redrawn after a refresh has to read the way it did
+                # before it, and that includes who said what.
+                "author_name": _named(run.seat.room, record.author_actor_id),
                 "author": (
                     "you"
                     if record.author_actor_id == run.participant_actor_id
@@ -1418,6 +1457,7 @@ async def run_chat_activity(
             message,
             text,
             mine=message.author_actor_id == run.participant_actor_id,
+            name=_named(seat.room, message.author_actor_id),
         )
         await _remember(
             run,
@@ -1479,9 +1519,7 @@ async def _greet(
         if posted is None:
             continue
         run.capture(posted.stream_id)
-        await run.room.deliver(
-            posted.message, new_context=new_context, new_id=new_id
-        )
+        await run.room.deliver(posted.message, new_context=new_context, new_id=new_id)
 
 
 async def _converse(
@@ -1516,6 +1554,12 @@ async def _converse(
         text = _participant_text(frame, spec.max_message_length)
         channel_key = _frame_channel(frame, visible)
         if not text or channel_key is None:
+            continue
+        # A watcher writes only when the study named them. The screen shows a
+        # watcher no message box, but the screen is not the boundary: a frame
+        # a client sent anyway is refused here.
+        me = run.seat.room.member(run.participant_actor_id)
+        if me is not None and me.watches and spec.watchers is None:
             continue
         posted += 1
         said = await run.room.post(
@@ -1775,8 +1819,10 @@ def with_speakers(spec: ChatSpec, derived_id: DeriveId) -> ChatSpec:
 
 def _speaker_key(name: str) -> str:
     """Return one authoring key read from a class name, or a safe fallback."""
-    folded = "".join(
-        character if character.isalnum() else "-" for character in name
-    ).strip("-").lower()
+    folded = (
+        "".join(character if character.isalnum() else "-" for character in name)
+        .strip("-")
+        .lower()
+    )
     cleaned = "-".join(part for part in folded.split("-") if part)
     return cleaned or "speaker"
