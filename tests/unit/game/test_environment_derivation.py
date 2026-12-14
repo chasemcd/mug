@@ -293,3 +293,40 @@ def _kitchen() -> Any:
     return registry.make(  # pyright: ignore[reportUnknownMemberType]
         "Overcooked-derivation-test", render_mode="rgb_array"
     )
+
+
+def test_a_browser_is_told_the_version_of_what_a_requirement_depends_on() -> None:
+    """A dependency the browser chooses for itself is one the server did not run.
+
+    The browser kitchen pinned ``cogrid`` and left ``gymnasium`` to the browser. A
+    later ``gymnasium`` release imported a module Pyodide does not have, and the
+    study stopped drawing with no change to it.
+    """
+    import importlib.metadata as metadata
+
+    pytest.importorskip("pettingzoo", reason="the game extra")
+    from mug.game.environments import with_dependencies_pinned
+
+    pins = with_dependencies_pinned(("numpy", "pettingzoo==1.0"))
+
+    installed = f"gymnasium=={metadata.version('gymnasium')}"
+    assert installed in pins, "a dependency is left for the browser to choose"
+    assert pins.index(installed) < pins.index("pettingzoo==1.0"), "it is too late"
+    assert "numpy" in pins, "what was written is changed"
+    assert pins[-1] == "pettingzoo==1.0", "what was written is changed"
+    # A written pin of a dependency also comes before the package that needs it.
+    # After it, the package has already brought the newest release, and the pin fails.
+    both = with_dependencies_pinned(("pettingzoo==1.0", "gymnasium==0.1"))
+    assert both.index("gymnasium==0.1") < both.index("pettingzoo==1.0")
+    assert not [one for one in pins if one.startswith("numpy==")], (
+        "Pyodide carries its own numpy, and a pin would ask for another"
+    )
+
+
+def test_a_requirement_that_is_not_installed_here_is_left_as_written() -> None:
+    """Nothing is known about it here, so nothing is added."""
+    from mug.game.environments import with_dependencies_pinned
+
+    assert with_dependencies_pinned(("no-such-distribution==1",)) == (
+        "no-such-distribution==1",
+    )

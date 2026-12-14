@@ -6,7 +6,7 @@ provider and no network.
 
 Run it with::
 
-    uv run uvicorn examples.slime_volleyball.human_heuristic:app
+    uv run python -m examples.slime_volleyball.human_heuristic
 
 Install the environment first: ``uv pip install slimevb``.
 """
@@ -26,8 +26,7 @@ from examples.slime_volleyball.env import (
     slime_court,
 )
 from examples.slime_volleyball.policies import ball_chaser
-from mug.app import build_app_from_env
-from mug.content import (
+from mug import (
     Bot,
     Choice,
     Form,
@@ -113,9 +112,5 @@ def slime_heuristic_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study."""
-    return build_app_from_env(study=slime_heuristic_study())
-
-
-app = build()
+if __name__ == "__main__":
+    slime_heuristic_study().run()

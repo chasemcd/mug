@@ -45,6 +45,9 @@ from mug.content.seats import (
     seat_name,
 )
 from mug.content.study import Conversation, GameActivity, Study
+from mug.game.browser import BrowserGameSpec
+from mug.game.browser_program import BrowserRefused, drawing_for, seating_for
+from mug.game.environments import bundle_for
 from mug.game.spec import GameSpec
 from mug.game.standard import seated_env, solo_factory
 from mug.participant import ServerBotSeat, ServerGameSpec
@@ -138,12 +141,13 @@ def mount_kind(plays: GameActivity) -> MountKind:
 def mount_for(plays: GameActivity, *, derived_id: DeriveId) -> Mount:
     """Build the runtime one game activity runs.
 
-    A browser execution is resolved but not built here: what a browser run needs is a
-    Python program carried into the participant's browser, and a study that runs in a
-    browser still writes that program itself for now. The resolution is returned so
-    that the application can say which mount an activity is, and refuse honestly.
+    A browser run of one person has no runtime in this process: the browser steps
+    the environment, with the program that ``browser_game_for`` writes. A browser
+    run of two or more people is not built from a named environment yet.
     """
     kind = mount_kind(plays)
+    if kind == "browser_game":
+        return Mount(key=plays.key, kind=kind)
     if kind == "game":
         return Mount(key=plays.key, kind=kind, game=_solo(plays))
     if kind == "server_game":
@@ -163,12 +167,68 @@ def mount_for(plays: GameActivity, *, derived_id: DeriveId) -> Mount:
             turnbased_game=_taking_turns(plays, derived_id=derived_id),
         )
     raise MountRefused(
-        f"the game {plays.key!r} runs in a participant's browser, and the platform "
-        "cannot yet write the browser program for a named environment: the client "
-        "runs a Python program that builds the environment and draws each frame, and "
-        "a study that runs in a browser still supplies that program itself. Run this "
-        'activity on the server (runs="server"), or mount it with browser_game=.'
+        f"the game {plays.key!r} seats {plays.people} people in their browsers, and "
+        "the platform cannot yet write the browser program for two or more people. "
+        'Run this activity on the server (runs="server").'
     )
+
+
+def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
+    """Write the browser program of a game that one person plays in a browser.
+
+    The other agents of the environment, if there are some, are each played by a
+    policy function that travels with the program.
+    """
+    if plays.hud is not None or plays.scene is not None:
+        # shortcut: a drawing with no hud= and no scene=; add these when a
+        # browser study needs them.
+        raise MountRefused(
+            f"the game {plays.key!r} runs in a browser, and a browser game has no "
+            'hud= or scene= for now. Run it on the server (runs="server"), or take '
+            "these out."
+        )
+    seating = ""
+    try:
+        if len(plays.found.agents) > 1:
+            seating = seating_for(_the_person(plays), _policy_functions(plays))
+        drawing = drawing_for(plays.render)
+    except BrowserRefused as why:
+        raise MountRefused(f"the game {plays.key!r}: {why}") from why
+    return BrowserGameSpec(
+        channel_key=CHANNEL,
+        source_bundle=bundle_for(plays.env, plays.found) + seating + drawing,
+        requires=plays.found.requires,
+        action_bindings=dict(plays.bindings),
+        default_action=plays.idle_action,
+        # shortcut: each participant gets the same first state; add a seed for
+        # each visit when a study needs different ones.
+        seed=0,
+        fps=_fps(plays, REALTIME_FPS),
+        max_steps=plays.found.max_steps or 200,
+        input_mode=HELD if plays.held else TAPPED,
+        # The click says that the person is ready, so there is no countdown.
+        start_button=plays.start_button,
+        countdown_seconds=0 if plays.start_button else 3,
+    )
+
+
+def _policy_functions(plays: GameActivity) -> dict[Any, Any]:
+    """Return the function that plays each agent that the person does not play."""
+    found: dict[Any, Any] = {}
+    for agent, seat in _written(plays).items():
+        if isinstance(seat, Human):
+            continue
+        policy = getattr(getattr(seat, "controller", None), "plain_policy", None)
+        if policy is None:
+            # shortcut: a function that decides each frame from the observation;
+            # an exported network (ONNX) in a named browser game is not written yet.
+            raise MountRefused(
+                f"the game {plays.key!r} runs in a browser, and the agent {agent!r} "
+                "must then be Bot(HeuristicController(function)), with no "
+                'decide_every= and no sees=. Or run it on the server (runs="server").'
+            )
+        found[agent] = policy
+    return found
 
 
 def mounts_for(study: Study, *, derived_id: DeriveId) -> dict[str, Mount]:
@@ -365,6 +425,7 @@ def chat_for(talk: Conversation, *, derived_id: DeriveId) -> ChatSpec:
             elicit_preference=talk.elicit,
             watchers=talk.watchers,
             icons=talk.icons,
+            work=talk.work,
             **dict(talk.settings),
         ),
         derived_id,
@@ -435,6 +496,7 @@ __all__ = [
     "Mount",
     "MountKind",
     "MountRefused",
+    "browser_game_for",
     "chat_for",
     "chats_for",
     "describe",

@@ -25,9 +25,10 @@ held the actions, so no recorded run could be replayed.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from mug.game.frames import without_picture
 from mug.game.types import GameTransition
 from mug.kernel import compute_digest
 from mug.storage import jsonl_bytes, read_jsonl
@@ -43,11 +44,14 @@ class TrajectoryFrame:
     ``actions`` and ``observations`` are keyed by the environment's agent id, exactly
     as the transition's digests commit to them. ``info`` is the environment's own
     metrics for the frame; an environment that reports none leaves it empty.
+
+    ``observations`` is None when the study does not record them. The episode
+    records its seed, so the observations can be made again from the actions.
     """
 
     frame_number: int
     actions: dict[str, int]
-    observations: dict[str, Any]
+    observations: dict[str, Any] | None
     rewards: dict[str, float]
     terminated: bool
     truncated: bool
@@ -55,15 +59,17 @@ class TrajectoryFrame:
 
     def as_row(self) -> dict[str, Any]:
         """Render the frame as the artifact row that records it."""
-        return {
+        row: dict[str, Any] = {
             "frame_number": self.frame_number,
             "actions": self.actions,
-            "observations": self.observations,
             "rewards": self.rewards,
             "terminated": self.terminated,
             "truncated": self.truncated,
             "info": self.info,
         }
+        if self.observations is not None:
+            row["observations"] = self.observations
+        return row
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> TrajectoryFrame:
@@ -71,12 +77,21 @@ class TrajectoryFrame:
         return cls(
             frame_number=int(row["frame_number"]),
             actions=dict(row["actions"]),
-            observations=dict(row["observations"]),
+            observations=dict(row["observations"]) if "observations" in row else None,
             rewards=dict(row["rewards"]),
             terminated=bool(row["terminated"]),
             truncated=bool(row["truncated"]),
             info=dict(row.get("info", {})),
         )
+
+
+def without_observations(frame: TrajectoryFrame) -> TrajectoryFrame:
+    """Return the frame as it is recorded when observations are not kept.
+
+    The observations are removed. The picture of the frame, which an environment
+    that draws its own frames puts in ``info``, is removed too.
+    """
+    return replace(frame, observations=None, info=without_picture(frame.info))
 
 
 def trajectory_bytes(frames: Sequence[TrajectoryFrame]) -> bytes:
@@ -127,7 +142,11 @@ def verify_trajectory(
             mismatched.append(transition.frame_number)
             continue
         actions_agree = compute_digest(frame.actions) == transition.action_digest
-        state_agrees = compute_digest(frame.observations) == transition.state_digest
+        # Observations that were not recorded cannot be checked here.
+        state_agrees = (
+            frame.observations is None
+            or compute_digest(frame.observations) == transition.state_digest
+        )
         if not (actions_agree and state_agrees):
             mismatched.append(transition.frame_number)
     return mismatched
@@ -140,4 +159,5 @@ __all__ = [
     "read_trajectory",
     "trajectory_bytes",
     "verify_trajectory",
+    "without_observations",
 ]

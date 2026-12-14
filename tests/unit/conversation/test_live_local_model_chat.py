@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -66,6 +67,9 @@ def _runner() -> str | None:
     The smallest is taken because this test talks to it several times. A machine
     that also holds a large model must not spend a minute of the suite on it.
     """
+    # A live model is loaded onto the GPU, so these tests run only when asked for.
+    if os.environ.get("MUG_LIVE_MODELS") != "1":
+        return None
     try:
         import httpx
 

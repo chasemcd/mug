@@ -1,52 +1,42 @@
-# Footsies — waiting on a decision
-
-This example has **no updated version**, and that is a decision rather than an
-omission.
+# Footsies
 
 These documents use ASD-STE100 Simplified Technical English.
 
-## What it was
+Footsies is a small fighting game by HiFight. This example runs it **in the
+browser of the participant**. The game is FootsiesGym: the rules in C, compiled
+to WebAssembly, and a PettingZoo environment around them. The server steps each
+run again with the native library and compares the states, so a recorded run is
+a checked run.
 
-Footsies is a fighting game that runs as a **Unity WebGL build**, not as a Python
-environment. The legacy study around it was a real one: a survey, a tutorial, an
-opening challenge, one of seven training conditions drawn between subjects
-(fixed high skill, fixed low skill, random difficulty, dynamic difficulty,
-controllable difficulty, and two empowerment conditions), a training survey, a
-final challenge, and an exit survey.
+```bash
+uv pip install 'footsies-gym>=1.2' # needs Python 3.12 and a C compiler
+uv run python -m examples.footsies.study
+```
 
-Everything in that list **except the game itself** ports to the new stack today:
-
-| What it needed | On the new stack |
+| File | What it holds |
 | --- | --- |
-| Surveys and static pages | `Form`, `Page` |
-| One of seven conditions, drawn between subjects | `Treatment(..., assign=Assign.balanced())` |
-| Repeated rounds with an interval | `Game(..., episodes=n, between=...)` |
-| A completion code and a return link | `return_url=` and the completion delivery |
-| The Unity WebGL activity | **nothing** |
+| `study.py` | The study: the game for one person, the drawing, the pages |
+| `sprite_data.py` | Where each picture is in the sheet, and which picture each frame of each action shows |
+| `extract_sprites.py` | The tool that made `sprite_data.py` and `assets/sprites` from the Unity project |
+| `assets/sprites/` | The pictures. **They are GPL-3.0**: see `NOTICE.md` in that folder |
 
-## Why there is nothing
+## The match
 
-The rewrite has no external-client activity. The legacy runtime has one
-(`mug/scenes/unity_scene.py`, and the `unityEpisodeStart` / `unityEpisodeEnd`
-socket events), and it is the only capability of the ten required parity fixtures
-that the rewrite does not have.
+FootsiesGym starts the fight on the first frame and stops on the frame of the
+knock-out. `Match` in `study.py` puts the start and the end of the game around
+it: "READY", then "FIGHT" (three seconds, as in the Unity game), and a hold on "K.O." while the loser
+falls and the winner takes the winning pose. The fighters do not move in these
+frames. A match is the first to three rounds, and five rounds at the most (a
+round that runs the full minute has no winner). The names, the title and the round marks under the window come from
+the art of the game.
 
-It is not a small gap to close honestly. Every other execution mode the platform
-offers is **verifiable**: the server steps it, or the platform re-executes the
-shipped bundle and refuses a run whose hashes do not match, or the peers agree
-with each other. An external client is the first mode where the platform would
-record what it is told. The legacy implementation takes an episode payload from
-the socket and stores it, which is exactly what should not be built again.
+## What is not done
 
-## What happens next
-
-`docs/architecture/decisions/0016-external-client-activity.md` sets the
-decision out for the product owner: withdraw the capability from v0 and specify a
-successor, or build it now, or keep the legacy runtime for it. **The ADR is
-proposed and not accepted**, so nothing here has been settled.
-
-Until it is, a study that needs Unity runs on the legacy runtime. The WebGL builds
-and the static pages this example shipped are still here, under `assets/` and
-`static/`, so nothing has to be rebuilt when the decision is made.
-
-The original study code is in git history, at commit `7d92d9e`.
+- **The opponent acts by chance.** It is a place-holder (`random_fighter` in
+  `study.py`). A trained policy replaces it later.
+- **The browser needs FootsiesGym 1.2.0 or later on PyPI.** The browser
+  installs the same version that the server has, by name. Version 1.1.0 has no
+  browser support.
+- The legacy study around the game (seven training conditions, the surveys) is
+  not ported. It was a Unity WebGL build before; the old files are in
+  `assets/web_gl` and `static`.

@@ -57,6 +57,8 @@ export interface SurfaceCommand {
   text?: string;
   font_size?: number;
   image_name?: string;
+  /** Extra data of one command. `png` is a frame the environment drew. */
+  extras?: { png?: string };
   /** One frame of a sheet, by the name it was packed under. */
   frame?: string;
 }
@@ -450,13 +452,42 @@ class Canvas2DRenderer implements Renderer {
     }
   }
 
+  private sentPng: string | undefined;
+  private sentImage: HTMLImageElement | null = null;
+
+  /**
+   * A frame that the environment drew travels inside the command as a PNG. It is
+   * decoded one time. Until it is ready, the frame before it stays on the screen.
+   */
+  private sentPicture(png: string): CanvasImageSource | null {
+    if (this.sentPng !== png) {
+      this.sentPng = png;
+      const image = new Image();
+      image.onload = () => {
+        if (this.sentPng !== png) {
+          return;
+        }
+        this.sentImage = image;
+        this.paint();
+      };
+      image.src = `data:image/png;base64,${png}`;
+    }
+    return this.sentImage;
+  }
+
   private drawImage(command: SurfaceCommand): void {
     const assets = this.options.assets;
-    const name = command.image_name;
-    if (assets === undefined || typeof name !== 'string') {
-      return;
+    const name = command.image_name ?? '';
+    const sent = command.extras?.png;
+    let image: CanvasImageSource | null;
+    if (typeof sent === 'string') {
+      image = this.sentPicture(sent);
+    } else {
+      if (assets === undefined || typeof command.image_name !== 'string') {
+        return;
+      }
+      image = assets.image(name);
     }
-    const image = assets.image(name);
     if (image === null) {
       // A study that declared no such asset renders nothing here. Drawing a
       // placeholder would let a missing sprite reach a participant unnoticed.
@@ -478,7 +509,7 @@ class Canvas2DRenderer implements Renderer {
       ctx.translate(-(x + w / 2), -(y + h / 2));
     }
     const frame =
-      command.frame === undefined || assets.frame === undefined
+      command.frame === undefined || assets?.frame === undefined
         ? null
         : assets.frame(name, command.frame);
     if (frame === null) {

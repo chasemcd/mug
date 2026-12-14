@@ -67,6 +67,8 @@ def _spec() -> BrowserGameSpec:
         seed=BENCH_SEED,
         max_steps=BENCH_FRAMES,
         countdown_seconds=0,
+        # The oracle checks the observations, so this run records them.
+        record_observations=True,
     )
 
 

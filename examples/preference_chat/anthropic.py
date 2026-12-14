@@ -7,7 +7,7 @@ reading, because it is the one thing here that must never end up in the data.
 Run it with::
 
     export ANTHROPIC_API_KEY=sk-ant-...
-    uv run uvicorn examples.preference_chat.anthropic:app
+    uv run python -m examples.preference_chat.anthropic
 
 `MUG_ANTHROPIC_MODEL` picks a different model.
 
@@ -31,9 +31,7 @@ import os
 
 from examples.preference_chat.agent import Counsellor
 from examples.preference_chat.study import preference_chat_study
-from mug.app import build_app_from_env
-from mug.authoring import Provider
-from mug.content import Study
+from mug import Provider, Study
 
 ANTHROPIC_MODEL = os.environ.get("MUG_ANTHROPIC_MODEL", "claude-sonnet-5")
 # The name the ledger records for this credential. It is an authoring key, not the
@@ -82,15 +80,7 @@ def hosted_study() -> Study:
     return preference_chat_study(HostedCounsellor(), resolve_secret=read_api_key)
 
 
-def build() -> object:
-    """Build the application that runs this study.
-
-    The key is **not** checked here. A study that refused to start without one
-    could not be imported to read its shape, and the adapter already turns a
-    provider fault into the seat's fallback rather than an unhandled error. The
-    check happens on the first call, where the failure can be recorded.
-    """
-    return build_app_from_env(study=hosted_study())
-
-
-app = build()
+if __name__ == "__main__":
+    # The key is not checked here. The first model call checks it, and a call
+    # that fails is recorded and gives the fallback of the seat.
+    hosted_study().run()

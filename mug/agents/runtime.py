@@ -483,6 +483,8 @@ class LLMController:
             payload=payload,
             new_context=self._new_context,
             resolve_secret=resolve_secret,
+            # The frame is the number of steps the seat saw before it was asked.
+            about={"seat": self._agent_id, "frame": len(self.history), "why": why},
         )
         self.results.append(result)
         for message in read:

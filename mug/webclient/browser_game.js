@@ -305,6 +305,26 @@ export async function preloadBrowserGame(manifest, { onStatus, assets } = {}) {
   };
 }
 
+// Wait until a frame is due, and then for the screen to draw. A game that steps
+// in time with the screen moves smoothly; a timer alone is not in time with it,
+// so the screen shows some frames two times and drops others.
+function screenFrame(due) {
+  return new Promise((resolve) => {
+    // A hidden tab draws nothing, so a timer ends the wait there.
+    const late = setTimeout(resolve, Math.max(0, due - performance.now()) + 50);
+    const tick = () => {
+      // The screen is not exact: a frame that is due in 4 ms is due now.
+      if (performance.now() < due - 4) {
+        requestAnimationFrame(tick);
+        return;
+      }
+      clearTimeout(late);
+      resolve();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
 // Run one browser episode to its end, reporting what was played as it goes.
 //
 // `onPart` is called with each slice of the run, and with the last one when the
@@ -364,6 +384,8 @@ export async function playBrowserEpisode(
     renderPacket(manifest, 0, true, startCommands, await digest(startCommands)),
   );
 
+  await screenFrame(performance.now());
+  let due = performance.now();
   while (frame < manifest.max_steps) {
     const action = actionFor(manifest, pressed, taps ?? []);
     if (manifest.partner) {
@@ -397,7 +419,10 @@ export async function playBrowserEpisode(
     }
     if (truncated) break;
     if (manifest.fps > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 / manifest.fps));
+      // Wait until the frame is due, not one full frame more: the work of a
+      // frame takes time too, and a full wait after it makes the game slow.
+      due = Math.max(due + 1000 / manifest.fps, performance.now());
+      await screenFrame(due);
     }
   }
 

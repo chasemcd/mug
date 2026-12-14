@@ -305,9 +305,31 @@ class Canvas2DRenderer {
     else this.ctx.stroke();
   }
 
+  // A frame that the environment drew travels inside the command as a PNG. It is
+  // decoded one time. Until it is ready, the frame before it stays on the screen.
+  _sentPicture(png) {
+    if (this._sentPng !== png) {
+      this._sentPng = png;
+      const image = new Image();
+      image.onload = () => {
+        if (this._sentPng !== png) return;
+        this._sentImage = image;
+        this._paint();
+      };
+      image.src = `data:image/png;base64,${png}`;
+    }
+    return this._sentImage ?? null;
+  }
+
   _drawImage(command) {
-    if (this.assets === null || typeof command.image_name !== "string") return;
-    const image = this.assets.image(command.image_name);
+    const sent = command.extras?.png;
+    let image;
+    if (typeof sent === "string") {
+      image = this._sentPicture(sent);
+    } else {
+      if (this.assets === null || typeof command.image_name !== "string") return;
+      image = this.assets.image(command.image_name);
+    }
     // A study that declared no such asset renders nothing here.
     if (!image) return;
     const ctx = this.ctx;
@@ -327,7 +349,7 @@ class Canvas2DRenderer {
       ctx.translate(-(x + w / 2), -(y + h / 2));
     }
     const frame =
-      command.frame === undefined || !this.assets.frame
+      command.frame === undefined || !this.assets?.frame
         ? null
         : this.assets.frame(command.image_name, command.frame);
     if (frame === null) {

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,7 +20,10 @@ from pathlib import Path
 from mug.cli import commands
 from mug.cli.commands import CliError
 from mug.cli.session import CliSession
+from mug.export.tables import write_tables
 from mug.kernel import CommandReceipt
+from mug.login import participant_emails
+from mug.storage import SqliteStore
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,9 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mug", description="Operate a MUG study.")
     subparsers = parser.add_subparsers(dest="verb", required=True)
 
-    publish = subparsers.add_parser(
-        "publish", help="publish a compiled study version"
-    )
+    publish = subparsers.add_parser("publish", help="publish a compiled study version")
     publish.add_argument(
         "envelope",
         type=Path,
@@ -61,6 +64,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export.add_argument("--export-key", default="dataset", help="the export key stem")
 
+    tables = subparsers.add_parser(
+        "data",
+        aliases=["csv"],
+        help="write the recorded data: CSV tables and training examples (JSONL)",
+    )
+    tables.add_argument("out", type=Path, help="the directory to write the files to")
+    tables.add_argument(
+        "--data", default="mug-data.db", help="the data file that study.run() wrote"
+    )
+    tables.add_argument(
+        "--study",
+        help="the study, as 'module:attribute', to apply its labels to the examples",
+    )
+    people = subparsers.add_parser(
+        "participants",
+        help="write which visit belongs to which email (Google(keep_email=True))",
+    )
+    people.add_argument("out", type=Path, help="the CSV file to write")
+    people.add_argument(
+        "--data", default="mug-data.db", help="the data file that study.run() wrote"
+    )
     replay = subparsers.add_parser("replay", help="assemble an interaction's replay")
     replay.add_argument("out", type=Path, help="the directory to write the manifest to")
     replay.add_argument("--interaction", required=True, help="the interaction id")
@@ -111,9 +135,7 @@ async def _run(args: argparse.Namespace, session: CliSession) -> None:
     elif args.verb == "deploy":
         _print_receipt("deploy", await commands.run_deploy(session, args.envelope))
     elif args.verb == "stop":
-        deployment = await commands.run_stop(
-            session, args.deployment, start=args.start
-        )
+        deployment = await commands.run_stop(session, args.deployment, start=args.start)
         print(f"{deployment.deployment_id} is {deployment.disposition}")
     elif args.verb == "export":
         export = await commands.run_export(
@@ -125,6 +147,21 @@ async def _run(args: argparse.Namespace, session: CliSession) -> None:
         )
         kinds = ", ".join(b.dataset_kind for b in export.bundles) or "nothing"
         print(f"export: wrote {len(export.bundles)} bundle(s) [{kinds}] to {args.out}")
+    elif args.verb in ("data", "csv"):
+        labels = commands.load_study(args.study).labels if args.study else ()
+        counts = await write_tables(session.store, args.out, labels)
+        written = ", ".join(
+            f"{name}.{'jsonl' if name == 'examples' else 'csv'} ({rows} rows)"
+            for name, rows in counts.items()
+        )
+        print(f"data: wrote {written} to {args.out}")
+    elif args.verb == "participants":
+        rows = await participant_emails(session.store)
+        with args.out.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file)
+            writer.writerow(("visit_id", "email"))
+            writer.writerows(rows)
+        print(f"participants: wrote {len(rows)} row(s) to {args.out}")
     elif args.verb == "replay":
         bundle = await commands.run_replay(
             session, args.out, interaction_id=args.interaction, stream_ids=args.streams
@@ -141,11 +178,24 @@ async def _run(args: argparse.Namespace, session: CliSession) -> None:
         print(f"simulate: drained {drained} job(s)")
 
 
+def _local_data(args: argparse.Namespace) -> SqliteStore | None:
+    """Return the data file of ``mug data``, or None to use the deployment store."""
+    local = ("data", "csv", "participants")
+    if args.verb not in local or os.environ.get("MUG_PG_DSN"):
+        return None
+    if not Path(args.data).exists():
+        raise CliError(
+            f"there is no data file {args.data!r} here: run the study first, or "
+            "name the file with --data"
+        )
+    return SqliteStore(args.data)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the ``mug`` command line and return a process exit code."""
     args = build_parser().parse_args(argv)
     try:
-        session = CliSession.open()
+        session = CliSession.open(store=_local_data(args))
         asyncio.run(_run(args, session))
     except CliError as error:
         print(f"error: {error}", file=sys.stderr)

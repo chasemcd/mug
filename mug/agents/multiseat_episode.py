@@ -30,13 +30,13 @@ producer boundary the caller injects into, the same as the single-seat runner.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import cast
+from typing import Any, cast
 
 from mug.agents.runtime import LLMController
-from mug.authoring import Fallback, LLMAgent, Message, Step
+from mug.authoring import Fallback, LLMAgent, Message, Step, Thoughts
 from mug.game.controllers import ScheduledSeat
 from mug.game.multiseat import (
     MultiSeatEnv,
@@ -45,7 +45,7 @@ from mug.game.multiseat import (
     MultiSeatSummary,
     run_multiseat_episode,
 )
-from mug.game.runtime import SeatActionSource
+from mug.game.runtime import InputState, SeatActionSource
 from mug.kernel import Duration, compute_digest
 from mug.providers import ModelCallResult
 from mug.scheduling import DecisionRequest, Scheduler
@@ -105,6 +105,37 @@ class LocalSeat:
     seat_key: str
     agent_id: str
     source: SeatActionSource
+
+
+# The most frames a person keeps one action before a human row is written again.
+KEPT_EVERY = 60
+
+
+class _WatchedPerson:
+    """The action source of a person, which also tells when the action changes.
+
+    A person acts on every frame and mostly does the same thing as the frame
+    before. A training row for each frame would be thirty equal rows a second,
+    so ``tell`` is called when the action is new, and one time for each
+    ``KEPT_EVERY`` frames that it stays the same.
+    """
+
+    def __init__(self, inner: SeatActionSource, tell: Callable[[int], None]) -> None:
+        self._inner = inner
+        self._tell = tell
+        self._last: int | None = None
+        self._kept = 0
+        # The loop shows a seat its own view when the source has one.
+        self.sees = getattr(inner, "sees", None)
+
+    def decide(self, observation: object) -> int:
+        """Return the action of the person, and tell about a new one."""
+        action = self._inner.decide(observation)
+        self._kept += 1
+        if action != self._last or self._kept >= KEPT_EVERY:
+            self._last, self._kept = action, 0
+            self._tell(action)
+        return action
 
 
 def _no_decisions() -> list[DecisionOutcome]:
@@ -188,8 +219,8 @@ class _AgentSeatDriver:
         after: _AgentSeatDriver | None = None,
     ) -> None:
         self._plan = seat
-        self._agent = seat.agent
-        self._controller = seat.controller
+        self._agent = self.agent = seat.agent
+        self._controller = self.controller = seat.controller
         self._seat = seat.seat
         self._agent_id = seat.agent_id
         self._all_ids = tuple(all_agent_ids)
@@ -668,7 +699,12 @@ class MultiAgentEpisode:
         fps: int = 0,
         max_steps: int = 200,
         make_env: Callable[[], AgentEnv] | None = None,
+        keep_human_rows: Callable[[list[dict[str, Any]]], Awaitable[object]]
+        | None = None,
     ) -> None:
+        # Where the human rows of the training data go at the end of the round.
+        self._keep_human_rows = keep_human_rows
+        self._human_rows: list[dict[str, Any]] = []
         if not seats and not local_seats:
             # A model seat is no longer what makes an episode: several people in one
             # environment is an episode too, and it steps through this same loop.
@@ -738,6 +774,17 @@ class MultiAgentEpisode:
         }
         for seat in self._local:
             sources[seat.agent_id] = seat.source
+            if (
+                self._keep_human_rows is not None
+                and self._drivers
+                and isinstance(seat.source, InputState)
+            ):
+                sources[seat.agent_id] = _WatchedPerson(
+                    seat.source,
+                    lambda action, agent_id=seat.agent_id: self._note_person(
+                        agent_id, action
+                    ),
+                )
 
         summary = await run_multiseat_episode(
             self._step_env,
@@ -753,9 +800,49 @@ class MultiAgentEpisode:
         )
         for driver in self._drivers:
             await driver.finish()
+        if self._keep_human_rows is not None and self._human_rows:
+            # shortcut: the rows are written at the end of the round, so a round
+            # that does not end keeps none; write in parts if that data matters.
+            await self._keep_human_rows(self._human_rows)
         return MultiAgentEpisodeResult(
             summary=summary,
             seats={driver.result.agent_id: driver.result for driver in self._drivers},
+        )
+
+    def _note_person(self, agent_id: str, action: int) -> None:
+        """Make one human row: the prompt a model would get here, and the action.
+
+        The agent of the first model seat writes the prompt for the seat of the
+        person, on the environment as it is before the action is played. The
+        answer is the name of the action in the environment.
+        """
+        agent, told = self._drivers[0].agent, self._drivers[0].controller
+        try:
+            prompt = agent.get_prompt(
+                self._env, agent_id, told.history, told.chat, Thoughts()
+            )
+            answer = _name(agent.available_actions(self._env, agent_id), action)
+        except Exception as raised:
+            # A prompt that cannot be written for this seat must not stop the round.
+            told.diagnostics.note(
+                "agent.human_row_failed",
+                subject=agent_id,
+                error=type(raised).__name__,
+                message=str(raised),
+            )
+            return
+        self._human_rows.append(
+            {
+                "payload": {"messages": [{"role": "user", "content": prompt}]},
+                "output": {"text": str(answer)},
+                "about": {
+                    "source": "human",
+                    "kind": "game",
+                    "episode_id": self._episode_id,
+                    "seat": agent_id,
+                    "frame": self._frame,
+                },
+            }
         )
 
     def post_message(

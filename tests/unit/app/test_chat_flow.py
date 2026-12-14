@@ -24,11 +24,11 @@ from mug.agents import AgentIds
 from mug.app import build_demo_app
 from mug.authoring import Fallback, History, LLMAgent, Provider, Thoughts, Transcript
 from mug.client import RealtimeCommand
-from mug.content import flow_of
+from mug.content import Step, flow_of
 from mug.conversation import TurnPolicy
 from mug.gateway import Gateway
 from mug.kernel import Digest, SchemaRef, compute_digest
-from mug.participant_chat import ChatSeatSpec, ChatSpec
+from mug.participant_chat import ChatSeatSpec
 from mug.providers import ModelCall, ModelCompletion, Usage
 from mug.storage import InMemoryStore, Store
 from tests.support.chat import written_chat
@@ -104,7 +104,7 @@ def _seat(adapter: Any = _adapter) -> ChatSeatSpec:
     )
 
 
-def _spec(**overrides: Any) -> ChatSpec:
+def _spec(**overrides: Any) -> Step:
     fields: dict[str, Any] = {"seat": _seat(), "channel_key": "interview"}
     fields.update(overrides)
     return written_chat(**fields)

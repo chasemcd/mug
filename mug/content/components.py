@@ -84,6 +84,7 @@ _COMPONENT_PROFILE: Final[dict[str, str]] = {
     "content": "wcag-aa",
     "comparison": "wcag-aa",
     "chat": "wcag-aa",
+    "workspace": "wcag-aa",
     "game": "wcag-a",
     # A game and a conversation on one screen. It delivers the floor of the two,
     # not the better of them: the conversation is screen-reader usable and the

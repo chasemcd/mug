@@ -1,0 +1,37 @@
+# The gate: the same commands a developer runs before a commit.
+name: gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --all-extras
+      - run: uv run ruff check
+      - run: uv run lint-imports
+      - run: uv run pyright
+        env:
+          PYRIGHT_PYTHON_GLOBAL_NODE: "off"
+      - run: uv run pytest --ignore tests/e2e_native
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: uv sync --all-extras
+      - run: uv run playwright install --with-deps chromium
+      - run: npm ci && npm run build && npm run build:web
+        working-directory: ts
+      # The browser tests run in their own process: they leave an event loop
+      # running, and the other tests cannot start under it.
+      - run: uv run pytest tests/e2e_native

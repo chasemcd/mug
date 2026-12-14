@@ -56,6 +56,7 @@ from mug.content.study import (
     Text,
     Treatment,
     Unit,
+    Workspace,
 )
 from mug.content.types import (
     AccessibilityProfile,
@@ -105,6 +106,7 @@ __all__ = [
     "Text",
     "Treatment",
     "Unit",
+    "Workspace",
     "advance_flow",
     "content_schema",
     "demo_study",

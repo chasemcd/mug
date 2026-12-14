@@ -31,7 +31,7 @@ no kitchen beside the application -- `cogrid` is installed into the participant'
 browser, and the study composes without it on the server.
 
 ```bash
-uv run uvicorn examples.cogrid.overcooked_human_ai:app
+uv run python -m examples.cogrid.overcooked_human_ai
 ```
 
 The talking study needs a model to talk to. It defaults to a local one, so there is
@@ -40,7 +40,7 @@ no key and no per-token cost, and no participant's words leave the deployment:
 ```bash
 ollama serve
 ollama signin   # the chef runs on gpt-oss:120b-cloud
-uv run uvicorn examples.cogrid.overcooked_llm_chat:app
+uv run python -m examples.cogrid.overcooked_llm_chat
 ```
 
 The peer-to-peer study gates entry on a launch ticket: the application prints one

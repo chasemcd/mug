@@ -154,7 +154,11 @@ async def _play(gateway: Gateway) -> EpisodeSummary:
 
 
 async def _capture(
-    store: InMemoryStore, gateway: Gateway, summary: EpisodeSummary
+    store: InMemoryStore,
+    gateway: Gateway,
+    summary: EpisodeSummary,
+    *,
+    keep_observations: bool = False,
 ) -> ArtifactRef | None:
     """Capture the run and return the trajectory artifact it recorded."""
     await capture_episode(
@@ -166,6 +170,8 @@ async def _capture(
         new_artifact_id=lambda: gateway.new_id("artifact"),
         new_upload_id=lambda: gateway.new_id("upload"),
         now=_now,
+        keep_observations=keep_observations,
+        seed=7,
     )
     state = cast("dict[str, Any]", store.load_aggregate(_EPISODE))
     recorded = state.get("trajectory")
@@ -201,11 +207,32 @@ async def test_the_capture_stages_the_values_and_the_episode_names_them() -> Non
     assert [frame.info["steps"] for frame in frames] == [1, 2, 3]
 
 
+async def test_observations_are_not_recorded_unless_asked_for() -> None:
+    """The default record is the actions, the rewards, and the seed."""
+    store, gateway = InMemoryStore(), Gateway()
+    summary = await _play(gateway)
+
+    ref = await _capture(store, gateway, summary)
+
+    assert ref is not None
+    body = await store.read_artifact(ref.artifact_id)
+    frames = read_trajectory(body)
+    assert b"observations" not in body
+    assert [frame.observations for frame in frames] == [None, None, None]
+    assert [frame.actions for frame in frames] == [
+        one.actions for one in summary.trajectory
+    ]
+    # The actions still check against the ledger, and the seed is on the episode.
+    assert verify_trajectory(summary.transitions, frames) == []
+    state = cast("dict[str, Any]", store.load_aggregate(_EPISODE))
+    assert state["seed"] == 7
+
+
 async def test_the_recorded_values_re_derive_the_ledger_digests() -> None:
     """The artifact is evidence because it checks against the canonical stream."""
     store, gateway = InMemoryStore(), Gateway()
     summary = await _play(gateway)
-    ref = await _capture(store, gateway, summary)
+    ref = await _capture(store, gateway, summary, keep_observations=True)
     assert ref is not None
 
     frames = read_trajectory(await store.read_artifact(ref.artifact_id))

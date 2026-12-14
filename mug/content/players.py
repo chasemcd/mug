@@ -8,14 +8,14 @@ whether it is a model to refuse a browser run that cannot reach a provider. Writ
 here, that costs an import of three dataclasses; written beside the compilation it
 would cost the whole agent stack on every ``from mug.content import Study``.
 
-Every field is an annotation only, so this module imports nothing at run time.
+Each field is an annotation only, so this module imports nothing at run time.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from mug.agents.multiseat_episode import TextView
@@ -37,6 +37,11 @@ class Human:
 class Model:
     """A model plays this seat, and talks on the conversation beside it (W7).
 
+    The short form is for a conversation with a model on a local Ollama runner:
+    ``Model("llama3.2", prompt="You are a friendly tutor.")``. For a game, a hosted
+    provider, or a prompt of your own, write an ``LLMAgent`` class and pass
+    ``Model(YourAgent())``.
+
     ``agent`` is the author's ``LLMAgent`` and is the only thing a study must
     write: the provider adapter is the one its declared provider names, and the
     pinned build is derived from the activity and the seat.
@@ -49,7 +54,7 @@ class Model:
     (a keyless local runner needs none).
     """
 
-    agent: LLMAgent
+    agent: LLMAgent | str
     key: str | None = None
     # What a participant sees this speaker called in a conversation. With none it
     # is the environment's own word for the seat -- ``chef 1``, ``agent_left`` --
@@ -59,6 +64,31 @@ class Model:
     adapter: ProviderAdapter | None = None
     text_view: TextView | None = None
     resolve_secret: SecretResolver | None = None
+
+    # What to tell the model, for the short form ``Model("llama3.2", prompt="...")``.
+    prompt: str | None = None
+    # Python functions that the model can call in a conversation or a workspace.
+    # The name, the arguments, and the docstring of each tell the model how.
+    tools: Sequence[Callable[..., Any]] = ()
+
+    def __post_init__(self) -> None:
+        """Change the short form, a model name and a prompt, into an agent."""
+        name: object = self.agent
+        if not isinstance(name, str):
+            return
+        if self.prompt is None:
+            raise TypeError(
+                f"Model({name!r}) must say what to tell the model: "
+                f'Model({name!r}, prompt="You are a friendly tutor.")'
+            )
+        from mug.authoring.agents import ChatPartner
+
+        object.__setattr__(self, "agent", ChatPartner(name, self.prompt))
+
+    @property
+    def llm(self) -> LLMAgent:
+        """Return the agent. The short form is an agent after it is made."""
+        return cast("LLMAgent", self.agent)
 
 
 @dataclass(frozen=True)

@@ -81,6 +81,21 @@ def _no_candidates() -> list[CandidateRecord]:
     return []
 
 
+def _no_tool_uses() -> list[ToolUse]:
+    """Return an empty, typed list of tool calls."""
+    return []
+
+
+def _no_examples() -> list[ArtifactId]:
+    """Return an empty, typed list of example artifacts."""
+    return []
+
+
+def _no_work() -> list[WorkVersion]:
+    """Return an empty, typed list of work versions."""
+    return []
+
+
 def _no_frames() -> list[ExperiencedFrame]:
     """Return an empty, typed experienced-frame list for a transcript's default."""
     return []
@@ -108,6 +123,26 @@ class CandidateRecord(KernelModel):
     message_id: MessageId
     artifact_id: ArtifactId
     prompt_message_id: MessageId
+
+
+class WorkVersion(KernelModel):
+    """One saved version of a part of a workspace: who made it, and where it is."""
+
+    # Which thing in the workspace this is a version of, for example "document".
+    part: Annotated[str, Field(max_length=64)]
+    artifact_id: ArtifactId
+    author_actor_id: Annotated[str, Field(max_length=61)]
+    saved_at: UtcInstant
+
+
+class ToolUse(KernelModel):
+    """One tool call of a model: who called, and where the call and result are."""
+
+    tool_call_id: Annotated[str, Field(max_length=61)]
+    author_actor_id: Annotated[str, Field(max_length=61)]
+    # A JSON artifact with the keys ``name``, ``args`` and ``result``.
+    artifact_id: ArtifactId
+    used_at: UtcInstant
 
 
 class PendingTurn(KernelModel):
@@ -148,6 +183,20 @@ class TranscriptState(KernelModel):
     candidates: Annotated[
         list[CandidateRecord], Field(max_length=MAX_EVIDENCE)
     ] = Field(default_factory=_no_candidates)
+    # Each saved version of each part of a workspace, oldest first.
+    work: Annotated[list[WorkVersion], Field(max_length=MAX_EVIDENCE)] = Field(
+        default_factory=_no_work
+    )
+    # Each tool call that a model made in this conversation, oldest first.
+    tool_uses: Annotated[list[ToolUse], Field(max_length=MAX_EVIDENCE)] = Field(
+        default_factory=_no_tool_uses
+    )
+    # The human rows of the training data: for each message and each document
+    # edit of the participant, the artifact of one example
+    # (``mug.providers.examples``).
+    examples: Annotated[list[ArtifactId], Field(max_length=MAX_EVIDENCE)] = Field(
+        default_factory=_no_examples
+    )
     version: VersionStamp
 
 
@@ -286,6 +335,57 @@ def with_message(
     )
 
 
+def with_work(
+    state: TranscriptState,
+    *,
+    part: str,
+    artifact_id: str,
+    author_actor_id: str,
+    saved_at: str,
+) -> TranscriptState:
+    """Return the transcript with one more saved version of a workspace part."""
+    return _next(
+        state,
+        work=[
+            *state.work,
+            WorkVersion(
+                part=part,
+                artifact_id=artifact_id,  # pyright: ignore[reportArgumentType]
+                author_actor_id=author_actor_id,
+                saved_at=saved_at,  # pyright: ignore[reportArgumentType]
+            ),
+        ][-MAX_EVIDENCE:],
+    )
+
+
+def with_tool_use(
+    state: TranscriptState,
+    *,
+    tool_call_id: str,
+    author_actor_id: str,
+    artifact_id: str,
+    used_at: str,
+) -> TranscriptState:
+    """Return the transcript with one more tool call."""
+    return _next(
+        state,
+        tool_uses=[
+            *state.tool_uses,
+            ToolUse(
+                tool_call_id=tool_call_id,
+                author_actor_id=author_actor_id,
+                artifact_id=artifact_id,  # pyright: ignore[reportArgumentType]
+                used_at=used_at,  # pyright: ignore[reportArgumentType]
+            ),
+        ][-MAX_EVIDENCE:],
+    )
+
+
+def with_example(state: TranscriptState, artifact_id: str) -> TranscriptState:
+    """Return the transcript with one more human row of the training data."""
+    return _next(state, examples=[*state.examples, artifact_id][-MAX_EVIDENCE:])
+
+
 def with_candidates(
     state: TranscriptState,
     *,
@@ -415,8 +515,10 @@ __all__ = [
     "MAX_MESSAGES",
     "CandidateRecord",
     "PendingTurn",
+    "ToolUse",
     "TranscriptState",
     "TurnRecord",
+    "WorkVersion",
     "chat_capture_policy",
     "history",
     "is_current",
@@ -428,7 +530,10 @@ __all__ = [
     "transcript_id_for",
     "with_candidates",
     "with_discarded",
+    "with_example",
     "with_message",
+    "with_tool_use",
     "with_turn_begun",
     "with_turn_ended",
+    "with_work",
 ]

@@ -562,7 +562,7 @@ def test_a_chef_fills_the_pot_before_the_model_has_answered(kitchen: Any) -> Non
     cold cloud line and both chefs stood through it.
     """
     chef = TalkingChef()
-    moves = set()
+    moves: set[Any] = set()
     for _frame in range(12):
         move = chef.carry_out(kitchen, CHEF, None)
         moves.add(move)

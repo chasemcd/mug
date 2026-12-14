@@ -213,12 +213,12 @@ def seat_game(
                 )
             )
         else:
-            key = seat.key or _slug(type(seat.agent).__name__)
+            key = seat.key or _slug(type(seat.llm).__name__)
             models.append(
                 AgentSeatSpec(
-                    agent=seat.agent,
-                    adapter=seat.adapter or adapter_for(seat.agent.provider.value),
-                    ids=agent_ids_for(seat.agent, key, scope, derived_id),
+                    agent=seat.llm,
+                    adapter=seat.adapter or adapter_for(seat.llm.provider.value),
+                    ids=agent_ids_for(seat.llm, key, scope, derived_id),
                     agent_id=agent_id,
                     seat_key=seat_key,
                     actor_id=derived_id("actor", scope),

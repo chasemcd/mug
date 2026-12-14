@@ -7,7 +7,7 @@ in relative coordinates, so the platform renderer needs no environment knowledge
 It mirrors the legacy ``examples/mountain_car`` env, ported onto the ``GameSpec``
 seam of the new stack.
 
-Run the demo with ``uvicorn examples.mountain_car.native_demo:app`` (see the
+Run the demo with ``uv run python -m examples.mountain_car.native_demo`` (see the
 sibling module).
 """
 

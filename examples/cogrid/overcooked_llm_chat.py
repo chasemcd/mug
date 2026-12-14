@@ -23,7 +23,7 @@ Run it with::
 
     ollama serve
     ollama signin   # the chef runs on gpt-oss:120b-cloud
-    uv run uvicorn examples.cogrid.overcooked_llm_chat:app
+    uv run python -m examples.cogrid.overcooked_llm_chat
 
 Install the environment first: ``uv pip install cogrid==0.3.2``.
 
@@ -38,7 +38,7 @@ the seat was asked, what came back, how long it took, which job was read out of 
 reply, and what it said. The same notes are at ``/_debug/notes`` for a script. It
 is off unless it is asked for, because a prompt is not a participant's to read::
 
-    MUG_DEBUG=1 uv run uvicorn examples.cogrid.overcooked_llm_chat:app
+    MUG_DEBUG=1 uv run python -m examples.cogrid.overcooked_llm_chat
 
 **A hosted model is one argument.** Nothing else in this file changes::
 
@@ -79,21 +79,20 @@ from examples.cogrid.env import (
 )
 from examples.cogrid.kitchen_text import kitchen_as_text
 from examples.cogrid.sprites import CHEF_ICONS, overcooked_assets
-from mug.agents.adapters import adapter_for
-from mug.app import build_app_from_env
-from mug.authoring import LLMAgent
-from mug.content import (
+from mug import (
     Chat,
     Choice,
     Form,
     Game,
     Human,
     Likert,
+    LLMAgent,
     Model,
     Page,
     Study,
     Text,
 )
+from mug.agents.adapters import adapter_for
 from mug.providers.runtime import ProviderAdapter, SecretResolver
 
 # Where a local runner is, and which model it should use. Both have working
@@ -229,9 +228,5 @@ def local_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study."""
-    return build_app_from_env(study=local_study())
-
-
-app = build()
+if __name__ == "__main__":
+    local_study().run()

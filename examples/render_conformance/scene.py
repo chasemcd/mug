@@ -18,7 +18,7 @@ What each frame does:
 - **frame 3** removes the marker, which makes the frame a keyframe without it;
 - throughout, two overlapping blocks prove depth: the deeper one is on top.
 
-Run it with ``uvicorn examples.render_conformance.scene:app``.
+Run it with ``uv run python -m examples.render_conformance.scene``.
 """
 
 from __future__ import annotations
@@ -29,11 +29,10 @@ from typing import Any, ClassVar, cast
 
 import gymnasium
 
-from mug.content import Choice, Form, Game, Human, Page, Study
+from mug import Choice, Form, Game, Human, Page, Study, Surface
 from mug.content.assets import Image, Sheet
 from mug.game.env import StepResult
 from mug.game.spec import GameSpec
-from mug.game.surface import Surface
 
 # The colours the test reads back. Each is unmistakable, and none of them is any
 # other's neighbour, so a sampled pixel names exactly one shape.
@@ -73,9 +72,7 @@ def render(surface: Surface, state: StepResult) -> None:
         fill=True,
     )
     surface.line(points=[(0.02, 0.30), (0.30, 0.30)], color=LINE)
-    surface.polygon(
-        points=[(0.40, 0.34), (0.50, 0.26), (0.60, 0.34)], color=POLYGON
-    )
+    surface.polygon(points=[(0.40, 0.34), (0.50, 0.26), (0.60, 0.34)], color=POLYGON)
     surface.text(x=0.05, y=0.45, text="conformance", color=TEXT, font_size=18)
 
     # -- assets: one declared image, and one frame of a declared atlas ------------
@@ -125,9 +122,7 @@ class _Counter(gymnasium.Env[Any, Any]):
         self.observation_space = gymnasium.spaces.Box(low=0, high=1_000, shape=(1,))
         self._step = 0
 
-    def reset(
-        self, *, seed: int | None = None, options: Any = None
-    ) -> tuple[Any, Any]:
+    def reset(self, *, seed: int | None = None, options: Any = None) -> tuple[Any, Any]:
         super().reset(seed=seed)
         self._step = 0
         return [0.0], {}
@@ -188,8 +183,5 @@ def conformance_study() -> Study:
     )
 
 
-def build() -> Any:
-    """Build the application that serves the conformance scene."""
-    from mug.app import build_app_from_env
-
-    return build_app_from_env(study=conformance_study())
+if __name__ == "__main__":
+    conformance_study().run()

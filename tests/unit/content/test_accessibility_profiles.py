@@ -32,6 +32,7 @@ def test_every_shipped_screen_declares_a_profile() -> None:
         "content",
         "comparison",
         "chat",
+        "workspace",
         "game",
         "game-chat",
     }

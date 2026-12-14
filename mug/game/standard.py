@@ -175,6 +175,11 @@ class ParallelSeats:
             by_name.get(seat, seat): int(action) for seat, action in actions.items()
         }
 
+    def use_seed(self, seed: int) -> None:
+        """Take the seed of this episode, unless one was given already."""
+        if self._seed is None:
+            self._seed = seed
+
     def _reset(self) -> Any:
         """Reset with the shared seed, for an environment that takes one."""
         reset = cast("Callable[..., Any]", self._env.reset)

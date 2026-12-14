@@ -1,51 +1,28 @@
 """The rewrite is at least as well covered as the platform it replaces.
 
 That is a claim, and a claim nobody checks is a hope. This holds the coverage map
-in ``_legacy_manifest`` to the legacy suite itself: every test in ``tests/e2e`` must
-appear, every replacement must name a file that exists and has tests in it, and no
-entry may point at a legacy test that no longer exists.
+in ``_legacy_manifest`` to the replacements: every entry must name a file that
+exists and has tests in it. The legacy suite itself was removed on 2026-12-12, after
+this map covered all 35 of its tests.
 
-It fails on the day somebody deletes a replacement, and on the day somebody adds a
-legacy test without deciding what covers it. Neither is caught by running either
-suite.
+It fails on the day somebody deletes a replacement, which running the suite does not
+catch.
 
 These modules use ASD-STE100 Simplified Technical English.
 """
 
 from __future__ import annotations
 
-from tests.robustness._legacy_manifest import COVERAGE, LEGACY, REPO, legacy_tests
+from tests.robustness._legacy_manifest import COVERAGE, REPO
 
 
-def test_the_legacy_suite_is_still_where_the_map_says_it_is() -> None:
-    """Without the old suite there is nothing to be measured against."""
-    assert LEGACY.is_dir(), "the legacy end-to-end suite is gone"
-    assert legacy_tests(), "the legacy suite defines no tests to be compared with"
+def test_the_map_still_names_every_legacy_test() -> None:
+    """The suite is gone, so the map is the only record of what it held.
 
-
-def test_every_legacy_test_has_something_that_covers_it() -> None:
-    """A legacy test with no entry is a capability nobody decided about.
-
-    It is the one failure that matters here: removal of the old platform is gated
-    on this list, so a test that is not on it is a gap that would be removed
-    silently.
+    The legacy suite had 35 tests when it was removed. An entry that disappears
+    from here is a capability whose replacement nobody is holding any more.
     """
-    mapped = {one.legacy for one in COVERAGE}
-    missing = sorted(legacy_tests() - mapped)
-
-    assert not missing, (
-        "these legacy tests are not covered by anything on the new stack: "
-        + ", ".join(missing)
-    )
-
-
-def test_the_map_does_not_name_a_legacy_test_that_is_gone() -> None:
-    """An entry for a test nobody runs any more is a claim about nothing."""
-    stale = sorted({one.legacy for one in COVERAGE} - legacy_tests())
-
-    assert not stale, "these entries name legacy tests that do not exist: " + ", ".join(
-        stale
-    )
+    assert len({one.legacy for one in COVERAGE}) == 35
 
 
 def test_every_replacement_exists_and_has_tests_in_it() -> None:

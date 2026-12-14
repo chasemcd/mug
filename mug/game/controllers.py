@@ -146,6 +146,9 @@ class HeuristicController:
         self._policy = policy
         self._pace = Pace(decide_every, between)
         self.sees = sees
+        # What a browser program carries: the function, if it decides each frame
+        # from the observation only.
+        self.plain_policy = policy if decide_every == 1 and sees is None else None
 
     def decide(self, observation: object) -> int:
         """Return the action the policy chooses, or what it does between."""

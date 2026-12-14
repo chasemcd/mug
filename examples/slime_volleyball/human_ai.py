@@ -6,7 +6,7 @@ model and the study's weights never leave the deployment.
 
 Run it with::
 
-    uv run uvicorn examples.slime_volleyball.human_ai:app
+    uv run python -m examples.slime_volleyball.human_ai
 
 It needs the environment and the inference runtime::
 
@@ -29,8 +29,7 @@ from examples.slime_volleyball.env import (
     slime_court,
 )
 from examples.slime_volleyball.policies import exported_partner
-from mug.app import build_app_from_env
-from mug.content import (
+from mug import (
     Bot,
     Choice,
     Form,
@@ -116,9 +115,5 @@ def slime_ai_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study."""
-    return build_app_from_env(study=slime_ai_study())
-
-
-app = build()
+if __name__ == "__main__":
+    slime_ai_study().run()

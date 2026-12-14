@@ -159,6 +159,8 @@ async def seal_run(
         new_upload_id=new_upload_id,
         now=now,
         activity_key=progress.run.activity_key,
+        keep_observations=spec.record_observations,
+        seed=spec.seed,
     )
     if receipt.outcome != "accepted":
         return SealOutcome(

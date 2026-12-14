@@ -29,6 +29,14 @@ from collections.abc import Sequence
 from enum import Enum
 from typing import Any
 
+# What a model in a workspace is told about the shape of its reply. An agent
+# with a prompt of its own puts this text in the prompt.
+WORKSPACE_REPLY = """You can do three things, alone or together:
+- Write a message to your partner as plain text.
+- Change the shared document. Put the whole new document between <document> and
+  </document>. Without these tags, the document does not change.
+- Do nothing. Reply with the one word WAIT."""
+
 
 class Provider(Enum):
     """The model provider an agent uses. The value is the internal provider name.
@@ -463,7 +471,57 @@ class LLMAgent:
         return None
 
 
+class ChatPartner(LLMAgent):
+    """A model that talks, made from a model name and its instructions.
+
+    ``Model("llama3.2", prompt="...")`` makes one. It runs on a local Ollama
+    runner and sees its instructions and the conversation so far.
+    """
+
+    # shortcut: local Ollama only, and the last 20 messages; write an LLMAgent
+    # class for a hosted provider or a different prompt.
+    provider = Provider.OLLAMA
+    on_timeout = Fallback.WAIT
+
+    def __init__(self, model: str, prompt: str) -> None:
+        self.model = model
+        self.prompt = prompt
+
+    def get_prompt(
+        self,
+        env: Any,
+        agent_id: str,
+        history: History,
+        chat: Transcript,
+        thoughts: Thoughts,
+    ) -> str:
+        """Return the instructions, then the conversation so far.
+
+        In a workspace, ``env`` is the shared document. The prompt then also
+        holds the document, what happened last, and the shape of a reply.
+        """
+        said = "\n".join(f"{one.sender}: {one.text}" for one in chat.last(20))
+        talk = f"The conversation so far:\n{said or '(nothing yet)'}"
+        if env is None:
+            return (
+                f"{self.prompt}\n\n{talk}\n\n"
+                "Write your next reply, and nothing else."
+            )
+        happened = {
+            "message": "Your partner wrote a message.",
+            "edit": "Your partner changed the document.",
+            "idle": "Your partner did nothing for some time.",
+        }.get(env.event, "The work starts now.")
+        return (
+            f"{self.prompt}\n\n{WORKSPACE_REPLY}\n\n{talk}\n\n"
+            f"The shared document now:\n<document>\n{env.text}\n</document>\n\n"
+            f"{happened} Write your reply."
+        )
+
+
 __all__ = [
+    "WORKSPACE_REPLY",
+    "ChatPartner",
     "Fallback",
     "History",
     "LLMAgent",

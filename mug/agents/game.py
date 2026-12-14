@@ -49,11 +49,13 @@ from mug.authoring import Fallback, LLMAgent, Thoughts, Transcript
 from mug.diagnostics import Diagnostics
 from mug.game.aec import AecEnv, TurnBasedEnv, TurnBasedObserver
 from mug.game.controllers import ScheduledSeat
+from mug.game.env import seeded
 from mug.game.keys import Bindings
 from mug.game.multiseat import MultiSeatEnv, MultiSeatObserver
 from mug.game.seams import SeatActionSource
 from mug.game.spec import HudFn, RenderFn
 from mug.providers import ModelProvider
+from mug.providers.examples import keep_examples
 from mug.providers.runtime import NewContext, ProviderAdapter, SecretResolver
 from mug.scheduling import FallbackRule, Scheduler
 from mug.storage import Store
@@ -283,6 +285,7 @@ def _compose_seats(
     default_action: int,
     memory: SeatMemory | None = None,
     diagnostics: Diagnostics | None = None,
+    episode_id: str | None = None,
 ) -> tuple[Scheduler, list[AgentSeat]]:
     """Compose one scheduler and one model seat per spec over the shared stack.
 
@@ -318,6 +321,7 @@ def _compose_seats(
             now=now,
             new_generation_id=new_generation_id,
             diagnostics=diagnostics,
+            about=lambda: {"kind": "game", "episode_id": episode_id},
         )
         controller = LLMController(
             agent=seat_spec.agent,
@@ -480,7 +484,7 @@ def build_agent_episode(
     ``diagnostics`` is where each seat says what it was asked and what came back, for
     a process started in debug mode; with none, nothing is written down.
     """
-    env = spec.make_env()
+    env = seeded(spec.make_env(), episode_id)
     scheduler, seats = _compose_seats(
         spec.seats,
         env,
@@ -491,6 +495,7 @@ def build_agent_episode(
         default_action=spec.default_action,
         memory=memory,
         diagnostics=diagnostics,
+        episode_id=episode_id,
     )
     return MultiAgentEpisode(
         env=env,
@@ -509,6 +514,7 @@ def build_agent_episode(
         fps=spec.fps,
         max_steps=spec.max_steps,
         make_env=_spare_env(spec),
+        keep_human_rows=lambda rows: keep_examples(store, episode_id, rows),
     )
 
 
@@ -619,6 +625,7 @@ def build_turnbased_episode(
         new_generation_id=new_generation_id,
         now=now,
         default_action=spec.default_action,
+        episode_id=episode_id,
     )
     return TurnBasedAgentEpisode(
         env=env,

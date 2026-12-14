@@ -1,6 +1,6 @@
 # Robustness
 
-The legacy platform was trusted because of `tests/e2e`: two real browsers, a real
+The legacy platform (removed on 2026-12-12) was trusted because of `tests/e2e`: two real browsers, a real
 server, injected latency and packet loss, twelve concurrent participants, and an
 offline comparison of the two players' exported data. This directory is the part of
 that suite the rewrite did not already have, plus the map that says where the rest
@@ -17,7 +17,7 @@ These documents use ASD-STE100 Simplified Technical English.
 | `test_lifecycle.py` | Two rounds back to back, a table that loses a seat while others play, a partner who leaves after the game, a room that aborts beside a room that finishes, and a walkout from the waiting room |
 | `test_persistence.py` | The run outlives the process: a store reopened over the same file holds the same run and exports the same bytes; the same claims on Postgres when `MUG_PG_DSN` is set |
 | `test_exported_policy.py` | An exported network plays a seat, is recorded under its own name, and the shipped `.onnx` really loads and scores |
-| `test_legacy_coverage.py` | Every test in `tests/e2e` is mapped to what covers it now, and every replacement exists |
+| `test_legacy_coverage.py` | Every test the removed `tests/e2e` suite held is mapped to what covers it now, and every replacement exists |
 
 `_runs.py` plays whole studies through the real application and reads back what
 they recorded. `_legacy_manifest.py` is the map.

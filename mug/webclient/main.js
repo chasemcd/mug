@@ -1099,6 +1099,34 @@ async function countdown(seconds) {
   banner.remove();
 }
 
+// What the participant sees on the game while it loads: a spinning wheel and
+// "Loading...", and then a "Play" button if the study asked for one. A blank
+// canvas looks broken.
+function showLoading() {
+  const cover = document.createElement("div");
+  cover.className = "game-loading";
+  cover.setAttribute("role", "status");
+  const wheel = document.createElement("div");
+  wheel.className = "game-loading__wheel";
+  const words = document.createElement("p");
+  words.textContent = "Loading...";
+  cover.append(wheel, words);
+  (gameContainer ?? app).appendChild(cover);
+  return cover;
+}
+
+// Resolve when the participant clicks "Play".
+function playClicked(cover) {
+  cover.replaceChildren();
+  const play = document.createElement("button");
+  play.type = "button";
+  play.className = "btn btn--primary";
+  play.textContent = "Play";
+  cover.appendChild(play);
+  play.focus();
+  return new Promise((resolve) => play.addEventListener("click", resolve, { once: true }));
+}
+
 async function startServerGame(delivery) {
   inputMode = "server";
   // The server holds the bindings and counts the presses, so nothing here has to.
@@ -1133,10 +1161,13 @@ async function startBrowserGame(delivery) {
   inputScheme = delivery.manifest.input_mode ?? "pressed_keys";
   taps.length = 0;
   mountCanvas(delivery.caption, delivery.size);
+  const cover = showLoading();
   try {
     startPreload(delivery.manifest);
     report("preparing the environment...", true);
     const runtime = await preloadPromise;
+    if (delivery.manifest.start_button) await playClicked(cover);
+    cover.remove();
     await countdown(delivery.countdown);
     // Each slice is reported as it is played. A participant who shuts the tab
     // part-way through then leaves the frames they played rather than nothing,
@@ -1301,10 +1332,9 @@ let chatChannels = [];
 // answers with the reply. The two authors are labelled "You" and "Them" -- the
 // screen never says whether the other party is a person or a model, because only
 // the study knows, and only the study may say.
-function startChat(host, writes = true, icons = null) {
+function startChat(host, writes = true, icons = null, composed = Boolean(host)) {
   // A conversation that is the whole activity owns the screen; one that sits
   // beside a game owns its pane, and the game keeps the other.
-  const composed = Boolean(host);
   chatIcons = icons && typeof icons === "object" ? icons : {};
   const at = clear(host);
 
@@ -1539,6 +1569,63 @@ function startChat(host, writes = true, icons = null) {
     chat.close();
     socket.send(JSON.stringify({ type: "chat_end" }));
   });
+}
+
+// --- the workspace ---------------------------------------------------------
+
+// The shared document of a workspace, while the activity is on the screen.
+let workdoc = null;
+
+// A workspace is a conversation with one document beside it. The participant
+// and the model can both change the document. A change by the participant is
+// sent after they stop typing for a short time.
+function startWorkspace(icons) {
+  const at = clear();
+  const frame = document.createElement("div");
+  frame.className = "workspace";
+  const side = document.createElement("section");
+  side.className = "workdoc";
+  const name = document.createElement("label");
+  name.className = "workdoc__name";
+  name.htmlFor = "workspace-document";
+  name.textContent = "The shared document";
+  const box = document.createElement("textarea");
+  box.id = "workspace-document";
+  box.dataset.testid = "workspace-document";
+  box.spellcheck = false;
+  const state = document.createElement("p");
+  state.className = "hint";
+  state.dataset.testid = "workspace-state";
+  state.setAttribute("role", "status");
+  state.textContent = "You and your partner can both change this document.";
+  side.append(name, box, state);
+  const talk = document.createElement("div");
+  talk.className = "worktalk";
+  frame.append(side, talk);
+  at.appendChild(frame);
+
+  let timer = null;
+  let sent = "";
+  box.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (box.value === sent) return;
+      sent = box.value;
+      socket.send(JSON.stringify({ type: "doc", text: sent }));
+    }, 1500);
+  });
+  workdoc = {
+    // `base` is the text that the partner made the change from. When the
+    // participant typed after that text, their typing stays and the change of
+    // the partner is not shown: the participant's next send replaces it.
+    show(text, base, byPartner) {
+      if (base !== undefined && box.value !== base) return;
+      box.value = text;
+      sent = text;
+      if (byPartner) state.textContent = "Your partner changed the document.";
+    },
+  };
+  startChat(talk, true, icons, false);
 }
 
 // --- the choice between candidate replies --------------------------------
@@ -1917,6 +2004,7 @@ function render(delivery) {
   else if (delivery.kind === "content") renderContent(delivery);
   // A conversation is its own activity kind. The mode on a game is the older
   // spelling and still arrives, so both reach the same screen.
+  else if (delivery.kind === "workspace") startWorkspace(delivery.icons);
   else if (delivery.kind === "chat") startChat(undefined, true, delivery.icons);
   else if (delivery.kind === "game" && delivery.mode === "chat") startChat(undefined, true, delivery.icons);
   else if (delivery.kind === "game" && delivery.chat) startComposed(delivery);
@@ -2068,6 +2156,11 @@ function connect() {
           message.author_name,
         );
       }
+    } else if (message.type === "doc") {
+      if (workdoc) workdoc.show(message.text ?? "", message.base, Boolean(message.author_actor_id));
+    } else if (message.type === "chat_quiet") {
+      // The partner in a workspace chose to say nothing.
+      if (chat) chat.waiting(false);
     } else if (message.type === "chat_pending") {
       report("waiting for a reply", true);
       if (chat) chat.waiting(true);

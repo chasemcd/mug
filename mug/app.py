@@ -6,8 +6,7 @@ the command surface, serves a static client shell, and runs the realtime session
 loop for each websocket connection.
 
 The application is the outermost layer. It may import any inner layer to wire it,
-but no inner layer imports the application, and the import-linter forbids it from
-importing the legacy runtime.
+but no inner layer imports the application.
 """
 
 from __future__ import annotations
@@ -21,7 +20,13 @@ from pathlib import Path
 from typing import Any, TypeVar, cast
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
 from mug.admission import Admission, AdmissionPolicy
@@ -61,11 +66,14 @@ from mug.kernel import (
 )
 from mug.kernel.refs import DeploymentRevisionRef, StudyVersionRef
 from mug.launch import provision_launch_ticket
+from mug.login import LoginGate
 from mug.mounts import (
     Mount,
+    browser_game_for,
     chat_for,
     chats_beside_games,
     chats_for,
+    mount_kind,
     mounts_for,
 )
 from mug.nodes import Node
@@ -165,7 +173,15 @@ class _ShellFiles(StaticFiles):
         return response
 
 
-def _add_web_shell(app: FastAPI, web_root: Path) -> None:
+_SIGN_OUT = (
+    '<form class="sign-out" method="post" action="/logout">'
+    '<button type="submit">Sign out</button></form>'
+)
+
+
+def _add_web_shell(
+    app: FastAPI, web_root: Path, login: LoginGate | None = None
+) -> None:
     """Serve the static client shell and its assets from ``web_root``.
 
     The default root is the bundled JavaScript client. A deployment or a test may
@@ -176,9 +192,18 @@ def _add_web_shell(app: FastAPI, web_root: Path) -> None:
     app.mount("/static", _ShellFiles(directory=web_root), name="static")
 
     @app.get("/")
-    async def index() -> FileResponse:  # pyright: ignore[reportUnusedFunction]
-        return FileResponse(
-            web_root / "index.html", headers={"cache-control": _REVALIDATE}
+    async def index(request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
+        # A study that asks for a sign-in shows the sign-in page first.
+        if login is not None and login.signed_in(request.cookies) is None:
+            return RedirectResponse("/login")
+        headers = {"cache-control": _REVALIDATE}
+        if login is None:
+            return FileResponse(web_root / "index.html", headers=headers)
+        # A signed-in person gets a button to sign out, at the end of the head
+        # that the two clients share.
+        page = (web_root / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(
+            page.replace("</header>", _SIGN_OUT + "</header>"), headers=headers
         )
 
 
@@ -499,6 +524,7 @@ def _add_realtime(
     telemetry: Telemetry,
     node: Node | None,
     diagnostics: Diagnostics,
+    login: LoginGate | None = None,
 ) -> None:
     """Run the realtime session loop for each websocket connection.
 
@@ -546,6 +572,7 @@ def _add_realtime(
         deployment=deployment,
         study_version=study_version,
         assets=asset_manifest(assets),
+        login=login,
     )
     on_open = build_open(gateway, store)
     # Reach this process's model seats once, when the first participant arrives and
@@ -894,6 +921,27 @@ def build_study_app(
     running the study and not to the person in it. ``MUG_DEBUG=1`` is the same switch
     for a study started through ``build_app_from_env``.
     """
+    if study is not None and not (browser_game or mesh_game or browser_p2p):
+        # shortcut: one browser program for each study, the first one written;
+        # upgrade when a study needs two different browser games.
+        program = next(iter(study.programs.values()), None)
+        named = [
+            plays
+            for plays in study.game_activities.values()
+            if mount_kind(plays) == "browser_game"
+        ]
+        if program is None and named:
+            # The study named the environment: MUG writes the program.
+            program = browser_game_for(named[0])
+        if isinstance(program, BrowserGameSpec):
+            browser_game = program
+        elif isinstance(program, MeshGameSpec):
+            mesh_game = program
+        elif program is not None:
+            raise ValueError(
+                "the program of a browser game is a BrowserGameSpec or a "
+                f"MeshGameSpec, and this one is {type(program).__name__}"
+            )
     _refuse_unplayable_rounds(
         study,
         browser_game=browser_game,
@@ -977,7 +1025,16 @@ def build_study_app(
     _add_operations(app, gate, sink)
     _add_debug(app, watch, sink, gate)
     _add_operator_view(app, store)
-    _add_web_shell(app, web_root or _WEB)
+    login = (
+        None
+        if running.login is None
+        else LoginGate(
+            running.login, gateway=gateway, store=store, signing_key=signing_key
+        )
+    )
+    if login is not None:
+        login.add_routes(app)
+    _add_web_shell(app, web_root or _WEB, login)
     _add_assets(app, store, staged_assets)
     _add_export(app, store)
     _add_realtime(
@@ -1008,6 +1065,7 @@ def build_study_app(
         sink,
         node,
         watch,
+        login,
     )
     return app
 
@@ -1374,8 +1432,11 @@ def build_app_from_env(
     require_launch: bool = False,
     admission: AdmissionPolicy | None = None,
     debug: bool | None = None,
+    store: Store | None = None,
 ) -> FastAPI:
     """Build the application with the store resolved from the environment.
+
+    ``store`` replaces the store that the environment names.
 
     A study entrypoint uses this, so the same study runs on the in-memory store
     for a quick try and on Postgres for a real deployment, with no code change --
@@ -1400,7 +1461,7 @@ def build_app_from_env(
     """
     return build_study_app(
         study=study,
-        store=store_from_env(),
+        store=store if store is not None else store_from_env(),
         game=game,
         browser_game=browser_game,
         mesh_game=mesh_game,
@@ -1419,6 +1480,24 @@ def build_app_from_env(
         node_id=node_id_from_env(),
         debug=debug_from_env() if debug is None else debug,
     )
+
+
+def run(
+    study: Study, *, port: int = 8000, data: str = "mug-data.db", debug: bool = False
+) -> None:
+    """Start the study on this computer. An author writes ``study.run()``.
+
+    A deployment uses ``build_app_from_env`` and its own server.
+    """
+    import uvicorn
+
+    from mug.storage import SqliteStore
+
+    store = None if os.environ.get("MUG_PG_DSN") else SqliteStore(data)
+    print(f"Open http://127.0.0.1:{port} in a browser. Press Ctrl+C to stop.")
+    # None: MUG_DEBUG decides.
+    app = build_app_from_env(study=study, store=store, debug=debug or None)
+    uvicorn.run(app, port=port)
 
 
 # The module-level application a server runs: ``uvicorn mug.app:app``. It always

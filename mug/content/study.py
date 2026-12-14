@@ -67,8 +67,8 @@ and the platform assigns, balances, and records it (see ``mug.visits.design``):
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
@@ -77,7 +77,9 @@ from mug.authoring import Comparison
 from mug.content.assets import Asset, resolve_sheets
 from mug.content.players import Human, Model, Seating
 from mug.content.types import ContentBody, ContentSpec, FormField, FormSpec
-from mug.game.environments import Derived, EnvFactory, derive
+from mug.conversation.workspace import Document
+from mug.game.environments import Derived, EnvFactory, as_factory, derive
+from mug.game.frames import frame_scene, paint_frame
 from mug.interactions.monitoring import Screen
 from mug.kernel._base import KernelModel
 from mug.visits.design import (
@@ -97,7 +99,7 @@ from mug.visits.types import FieldRef
 AuthoringKey = Annotated[
     str, Field(pattern=r"^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$", max_length=128)
 ]
-ActivityKind = Literal["form", "content", "game", "chat", "comparison"]
+ActivityKind = Literal["form", "content", "game", "chat", "workspace", "comparison"]
 
 # Where a game activity's environment steps. Two words, because there are two places
 # it can: the server the study runs on, or the participant's own browser.
@@ -174,6 +176,8 @@ class Step:
 
     activity: Activity
     game: Any = None
+    # Whether a game activity records the observation of each frame.
+    record_observations: bool = False
     comparison: Comparison | None = None
     content: Placement | None = None
     rounds: Rounds | None = None
@@ -202,6 +206,8 @@ class Step:
     # on ``plays``; a multi-seat one has no ``plays``, and what it declared used
     # to be dropped with nothing said.
     assets: tuple[Asset, ...] = ()
+    # The program of a browser game that the author wrote (``Game(program=)``).
+    program: Any = None
 
     def field(self, field_key: str) -> FieldRef:
         """Return a pointer to one of this form's fields.
@@ -313,6 +319,7 @@ class GameActivity:
     caption: str | None = None
     size: tuple[int, int] | None = None
     chat: Conversation | None = None
+    start_button: bool = False
 
     @property
     def rate(self) -> int | None:
@@ -390,133 +397,103 @@ def Game(
     caption: str | None = None,
     size: tuple[int, int] | None = None,
     chat: Any = None,
+    record_observations: bool = False,
+    program: Any = None,
+    start_button: bool = False,
 ) -> Step:
-    """Play a game. ``env`` is the environment, and ``runs`` says where it steps.
+    """Play a game. This is one activity of a study.
 
-    ``env`` is **something that takes no arguments and returns the environment the
-    author trained in** -- a ``gymnasium.Env``, a PettingZoo ``ParallelEnv``, or a
-    PettingZoo ``AECEnv``. An environment class is one of those. So is
-    ``functools.partial(gymnasium.make, "MountainCar-v0")``. So is a study's own
-    ``def kitchen(): ...``.
+    The smallest game is ``Game("play", "CartPole-v1", seats={"agent": Human()})``
+    with ``keys`` and ``render`` added. The arguments are:
 
-    It takes **no arguments** on purpose. Whatever an environment needs to be built is
-    bound inside the callable, by the author, where they are already constructing it --
-    including ``render_mode="rgb_array"`` if they want the environment's own frames. So
-    the platform passes nothing in, a configuration holding live objects needs no
-    written form to travel, and there is one kind of thing to hand over rather than
-    three specification types.
+    ``key``
+        The name of this activity in the recorded data.
+    ``env``
+        The environment. Write a Gymnasium id (``"MountainCar-v0"``), an
+        environment class, or a function of your own that takes no arguments and
+        returns the environment. Gymnasium and PettingZoo (``ParallelEnv`` and
+        ``AECEnv``) environments are accepted. MUG builds a new environment for
+        each participant and reads the agents, the actions, the frame rate, and
+        the episode length from it.
+    ``runs``
+        Where the environment steps: ``"server"`` (the default) or ``"browser"``.
+    ``seats``
+        Who plays each agent of the environment. It is a dictionary from the
+        agent name of the environment to ``Human()``, ``Bot(...)``, or
+        ``Model(...)``: ``seats={"car": Human(), "light": Model(controller)}``.
+        A list is refused, because the order of a list does not say who plays
+        which agent.
+    ``keys``
+        Which key gives which action: ``keys={"ArrowLeft": 0, "ArrowRight": 2}``.
+        An environment that has ``get_keys_to_action`` supplies its own keys, and
+        then you do not write ``keys``, ``held_actions``, or ``default_action``.
+    ``held_actions``
+        ``True`` if a key acts on each frame while it is down (a car, a court).
+        ``False`` if a key acts one time for each press (a grid, a card game).
+    ``default_action``
+        The action of a frame on which no key is down.
+    ``fps``
+        The number of frames in one second. Without it, the ``render_fps`` of the
+        environment is used.
+    ``render``
+        A function ``render(surface, step)`` that draws one frame. Without it,
+        MUG shows the frames that the environment draws itself, if the
+        environment is made with ``render_mode="rgb_array"`` (a Gymnasium id is)
+        and the game runs on the server.
+    ``scene``
+        A function of the environment that returns the data ``render`` needs and
+        the observation does not hold. MUG calls it one time for each frame and
+        records the result. ``render`` reads it from ``step.info["scene"]``.
+    ``hud``
+        A function of the step that returns one line of text, such as the score.
+        MUG draws the line on the game and records it.
+    ``assets``
+        The pictures that this activity draws. The participant downloads them
+        immediately before this activity.
+    ``episodes``
+        The number of rounds. Each round is recorded as its own episode.
+    ``between``
+        The text that the participant reads between two rounds.
+    ``caption``
+        Markdown text that the participant reads beside the game during play.
+    ``size``
+        The largest size of the picture in pixels: ``size=(600, 400)`` is the
+        default. The picture becomes smaller when the window is too small.
+    ``chat``
+        A ``Chat(...)`` that runs beside the game, so that the players can talk
+        while they play. All rounds of one activity share one conversation. Two
+        game activities that are given the same ``Chat`` object also share one.
 
-    Everything else about the environment is read off it (``mug.game.environments``):
-    the agents, the action set, the frame rate, the episode bound, the drawing, and the
-    packages a browser must install. A study writes no specification of any kind, and
-    the pin a browser installs cannot drift from the version the server verifies
-    against, because both are the version installed here.
+    ``record_observations``
+        ``True`` to record the observation of each frame, and the picture of
+        each frame when the environment draws its own. By default MUG records
+        the actions, the rewards, and the seed of each episode, and not the
+        observations: an environment that gives the same result for the same
+        seed can be played again from them. Set it to ``True`` for an
+        environment that does not.
 
-    ``runs`` is where the environment steps: ``"server"`` (the default) or
-    ``"browser"``.
+    ``start_button``
+        ``True`` to show a "Play" button when the game is ready. The round starts
+        when the participant clicks it, with no countdown. It is for a browser
+        game that one person plays: people who play together must start together.
+    ``program``
+        For a game that runs in the browser: the program that the browser runs
+        (a ``BrowserGameSpec`` for one person, a ``MeshGameSpec`` for people who
+        play together). Write it without ``env`` and without ``runs``: the
+        program makes the environment, and it runs in the browser.
 
-    ``seats`` says which of the environment's own agents each player takes --
-    ``seats={"car": Human(), "traffic-light": Model(controller)}``. It is a **map,
-    never a list**: which agent somebody plays is a study's most consequential
-    decision, so it is written down rather than inferred from the order the seats
-    appear in. A list would let a study that reorders two lines silently swap two
-    roles, with nothing in the records to say it had happened. It is also the only
-    place a study says somebody other than the participant is playing.
+    A study can hold more than one game activity, for example a practice round
+    and then the real round.
 
-    ``keys`` maps a key -- or a chord, several keys held together -- to an action. It
-    is the one thing no environment API can say. An environment that follows the
-    ``gymnasium.utils.play`` convention declares its own, and a study naming such an
-    environment writes none of the three input keywords.
-
-    ``held_actions`` says whether a bound key acts on **every frame it is down**
-    (``True``: a court, a car) or **once per press** (``False``: a grid, a card game).
-    A grid and a court want opposite answers, so there is no default: the platform once
-    shipped an input mode with no producer and no reader, every study read held keys,
-    and a 100 ms tap became three actions.
-
-    ``default_action`` is what a frame with no bound key takes, written for the same
-    reason: action ``0`` is a reasonable no-op in some environments and "walk north" in
-    others, so guessing it makes a chef walk upward for a whole round.
-
-    ``fps`` is how many frames a second the participant plays at, and it outranks the
-    environment: how fast somebody plays is a study decision, not a property of the
-    task. Without one the environment's declared ``render_fps`` is used, and with
-    neither the platform's own default stands.
-
-    ``render`` is a drawing better than the frames the environment hands over: the
-    study's own sprites, drawn by the name each was packed under. Without one the
-    environment's own ``rgb_array`` frames are painted, which on a browser run costs
-    nothing at all -- the pixels are drawn in the same browser that made them and never
-    travel.
-
-    ``scene`` is what a picture needs and an observation does not carry: a kitchen's
-    pots and counters, a court's ball, a board's pieces. It is a function of the
-    environment, called once a frame, and what it returns rides in that frame's own
-    metrics -- so ``render`` reads ``step.info["scene"]``, and a replay and an export
-    read the picture the participant actually saw. A drawing handed the live environment
-    instead would draw from state that nothing kept.
-
-    ``hud`` is the line a participant reads **on** the game while they play: the score
-    they have, the time left, what they are carrying. It is a function of the step and
-    returns one line; the platform draws the band, so a study never writes the band. It
-    is drawn onto the same surface as the game, so it is in the record and in a replay
-    -- what a participant was told is part of what happened to them.
-
-    ``assets`` are the pictures **this** activity draws, declared where they are used
-    rather than on the study. That has a consequence a participant feels: a picture is
-    needed before the activity that draws it, so a study with a kitchen and a court no
-    longer makes somebody download both sets before the first round. A picture the whole
-    study needs (one an instruction page shows) is still declared on the ``Study``.
-
-    ``episodes`` plays the activity that many times over, each as its own episode
-    with its own identity and its own recorded trajectory. Three rounds of one game
-    is one activity that plays three times, not three activities: the participant
-    meets one task, and the data says which round each trajectory was.
-    ``between`` is what they read between rounds; with none they go straight on.
-
-    ``caption`` is what the participant reads beside the game **while they play**:
-    which chef is theirs, which keys move it, what a delivered dish is worth. It is
-    markdown, so it may show the study's own declared pictures -- a study whose
-    controls are keys can show the keys. Without one the game stands on its own.
-
-    ``size`` is how large the picture is, in pixels: ``size=(225, 180)`` for a
-    kitchen of five squares by four drawn at forty-five pixels a square. A drawing
-    is made of **relative** coordinates, so it has no size of its own -- it fills
-    whatever it is given, and only the study knows how large that should be. A
-    kitchen drawn into somebody else's 600 by 400 is a picture larger than the
-    game in it, with every square stretched to a shape the sprites are not.
-
-    The picture is never drawn larger than this. It is drawn **smaller**, in
-    proportion, when there is not room for it -- a narrow window, a pane beside a
-    conversation -- and it is fitted again when the window changes, so it is never
-    wider than what it is in. Without one, 600 by 400 stands, which is what every
-    game was drawn at before a study could say.
-
-    ``chat`` gives the activity a conversation beside the game, in one interaction:
-    the participants play and talk at once, and a model seat may take part in
-    either. It is written as the author's own ``Chat(...)`` and nothing else --
-    ``Game("cook", kitchen, chat=Chat("kitchen-talk"))``. The conversation is
-    written here rather than mounted beside the study, because it happens here.
-
-    **The conversation's own identity is its scope.** Pass the same value to two
-    game activities and they share one conversation, so a pair who talked in the
-    practice round carry that transcript into the real one; write ``Chat(...)``
-    twice and they are two conversations that start fresh. What is shared is the
-    authored channel; each activity is still its own interaction.
-
-    Several rounds of one activity are always one conversation, because they are
-    one interaction. What each model seat carries across the rest between rounds is
-    the transcript and its own plan, and not the round's transitions: a round is
-    its own episode.
-
-    A study may hold more than one game activity -- a practice round and then the real
-    one is the common case -- and each is recorded as its own episode under its own key.
-
-    ``env`` may also be a written specification, or a treatment over written
-    specifications, which is how a study said what it played before an environment
-    could be named directly. That form is going away; a study being written now names
-    its environment.
+    ``env`` can also be an older written specification. Do not use that form in
+    a new study.
     """
+    if program is not None and env is not None:
+        raise ValueError(
+            f"the game {key!r} has a program and an environment. The program of "
+            "a browser game makes its own environment: write one of the two"
+        )
+    env = as_factory(env)
     seating = _seating(key, seats)
     talk = _talked(key, chat)
     _refuse_a_size_that_is_not_one(key, size)
@@ -531,6 +508,8 @@ def Game(
             chat=talk,
             seats=seating,
             assets=tuple(assets),
+            record_observations=record_observations,
+            program=program,
         )
     plays = GameActivity(
         key=key,
@@ -551,7 +530,10 @@ def Game(
         caption=caption,
         size=size,
         chat=talk,
+        start_button=start_button,
     )
+    if _shows_own_frames(plays):
+        plays = replace(plays, render=paint_frame, scene=frame_scene)
     _refuse_what_cannot_be_played(plays)
     return Step(
         Activity(key=key, kind="game"),
@@ -561,6 +543,7 @@ def Game(
         chat=talk,
         seats=seating,
         plays=plays,
+        record_observations=record_observations,
     )
 
 
@@ -604,6 +587,8 @@ class Conversation:
     elicit: Any = None
     watchers: str | None = None
     icons: Mapping[str, str] | None = None
+    # What is worked on beside the talk. Only a ``Workspace`` has one.
+    work: Any = None
     settings: Mapping[str, Any] = field(default_factory=_no_settings)
 
 
@@ -680,6 +665,63 @@ def Chat(
     )
 
 
+def Workspace(
+    key: str,
+    *speakers: Any,
+    document: str = "",
+    idle_after: float | None = None,
+    greeting: str = "Hello. We can work on this document together.",
+    max_messages: int = 40,
+) -> Step:
+    """Work with a model on one shared document. This is one activity of a study.
+
+    The participant sees a conversation and a document. The participant and the
+    model can both write messages and change the document:
+    ``Workspace("plan", Model("llama3.2", prompt="Help to plan a trip."))``.
+
+    ``key``
+        The name of this activity in the recorded data.
+    ``speakers``
+        The models in the workspace, written as ``Model(...)``.
+    ``document``
+        The text that the document starts with.
+    ``idle_after``
+        A number of seconds. When the participant does nothing for this time,
+        each model is asked one time if it wants to act. Without it, a model
+        acts only after a message or a change to the document.
+    ``greeting``
+        The first message of the conversation. A workspace always has one,
+        because a model must be shown one message or more before it acts.
+    ``max_messages``
+        The number of participant messages after which the activity ends.
+
+    A model acts after each message and after each change that the participant
+    makes to the document. It can write a message, change the document, or do
+    nothing. ``mug.authoring.agents.WORKSPACE_REPLY`` is the reply shape that an
+    ``LLMAgent`` with its own ``get_prompt`` must give to its model; the short
+    form ``Model("name", prompt=...)`` adds it for you. In ``get_prompt``,
+    ``env.text`` is the document and ``env.event`` is what happened last.
+
+    Each version of the document is recorded with who made it.
+
+    A workspace is an activity kind of its own (``"workspace"`` in the records).
+    Its talk is a conversation like a ``Chat``, and the document is the shared
+    work beside it (``mug.conversation.workspace``).
+    """
+    # shortcut: one participant for each workspace; share the work between
+    # participants when a study needs two people in one workspace.
+    return Step(
+        Activity(key=key, kind="workspace"),
+        talk=Conversation(
+            key=key,
+            speakers=speakers,
+            greeting=greeting,
+            max_messages=max_messages,
+            work=Document(text=document, idle_after=idle_after),
+        ),
+    )
+
+
 def _talked(key: str, chat: Any) -> Conversation | None:
     """Return the conversation an activity carries, from what the author wrote.
 
@@ -695,6 +737,11 @@ def _talked(key: str, chat: Any) -> Conversation | None:
     if chat is None:
         return None
     if isinstance(chat, Step) and chat.talk is not None:
+        if chat.talk.work is not None:
+            raise ValueError(
+                f"the game {key!r} was given a Workspace as its conversation. A "
+                "workspace is an activity of its own: put it in the Study as a step."
+            )
         return chat.talk
     if isinstance(chat, Conversation):
         return chat
@@ -742,6 +789,14 @@ def _seating(key: str, seats: Any) -> dict[Any, Any] | None:
     written = cast("Mapping[Any, Any]", seats)
     if not written:
         raise ValueError(f"the game {key!r} names a seating with nobody in it")
+    for agent, player in written.items():
+        if getattr(player, "tools", ()):
+            # shortcut: tools run in a conversation only; give them to a game
+            # seat when a study needs a model that uses tools while it plays.
+            raise ValueError(
+                f"the game {key!r} gives tools to the model at {agent!r}. A model "
+                "uses tools in a Chat or a Workspace, and not in a game seat."
+            )
     return dict(written)
 
 
@@ -757,6 +812,7 @@ def _refuse_what_cannot_be_played(plays: GameActivity) -> None:
     something the author had to declare -- which is what reading the environment buys.
     """
     _refuse_an_execution_it_cannot_run(plays)
+    _refuse_a_start_button_it_cannot_show(plays)
     _refuse_an_unknown_agent(plays)
     _refuse_rounds_that_cannot_loop(plays)
     _refuse_a_model_that_cannot_reach_a_provider(plays)
@@ -777,6 +833,25 @@ def _refuse_an_execution_it_cannot_run(plays: GameActivity) -> None:
     if plays.runs == "browser" and plays.found.blocks:
         raise ValueError(
             f"the game {plays.key!r} cannot run in a browser: {plays.found.blocks[0]}"
+        )
+
+
+def _refuse_a_start_button_it_cannot_show(plays: GameActivity) -> None:
+    """Refuse a "Play" button where a click cannot start the round."""
+    if not plays.start_button:
+        return
+    if plays.people > 1:
+        raise ValueError(
+            f"the game {plays.key!r} has start_button=True and seats {plays.people} "
+            "people. People who play together must start together, so one click "
+            "cannot start the round. Take start_button out."
+        )
+    if plays.runs != "browser":
+        # shortcut: a server game starts its loop on a timer; add a start
+        # command when a server game needs the button.
+        raise ValueError(
+            f"the game {plays.key!r} has start_button=True and runs on the server. "
+            'The button is for a browser game for now (runs="browser").'
         )
 
 
@@ -845,11 +920,16 @@ def _refuse_a_person_with_no_keys(plays: GameActivity) -> None:
     """
     if plays.bindings or not plays.people:
         return
+    space = next(iter(plays.found.actions.values()), "unknown")
+    # shortcut: the example names two keys whatever the space is; the author
+    # changes it. Write one key for each action if authors copy it unchanged.
     raise ValueError(
         f"the game {plays.key!r} seats a person, and nothing says which key is which "
-        "action: its environment declares no get_keys_to_action, so write keys={...} "
-        "with held_actions= and default_action=. Its action space is "
-        f"{next(iter(plays.found.actions.values()), 'unknown')}."
+        "action: its environment declares no get_keys_to_action. Its action space "
+        f"is {space}. Add these three arguments and change them to fit your game:\n\n"
+        '    keys={"ArrowLeft": 0, "ArrowRight": 1},\n'
+        "    held_actions=True,   # False if a key acts one time for each press\n"
+        "    default_action=0,    # the action when no key is down\n"
     )
 
 
@@ -886,32 +966,37 @@ def _refuse_keys_that_do_not_say_how_they_act(plays: GameActivity) -> None:
         )
 
 
-def _refuse_a_game_nobody_can_see(plays: GameActivity) -> None:
-    """Refuse a game with a person in it and no picture the platform can paint.
+def _shows_own_frames(plays: GameActivity) -> bool:
+    """Say whether this game shows the frames its environment draws.
 
-    Today a study with no drawing runs and shows a participant an empty canvas, which
-    is exactly what two shipped examples did.
-
-    An environment that hands over its own ``rgb_array`` frames does **not** satisfy
-    this, and the message says so rather than pretending otherwise: the eight surface
-    commands are shapes, text, and a named sprite, and none of them paints a bitmap.
-    So a frame the environment drew has nowhere to go, and until it has one, a picture
-    means a drawing the study wrote. It is said out loud here, because an environment
-    that draws and a platform that cannot paint it is the worst possible silence.
+    It does when a person plays, the study wrote no ``render`` and no ``scene``,
+    and the environment returns a frame from ``render()``.
     """
+    # shortcut: server runs only, because a browser must draw exactly the same
+    # pixels as the server for the run to verify; add it when a study needs it.
+    return (
+        plays.people > 0
+        and plays.render is None
+        and plays.scene is None
+        and plays.found.draws
+        and plays.runs == "server"
+    )
+
+
+def _refuse_a_game_nobody_can_see(plays: GameActivity) -> None:
+    """Refuse a game with a person in it and no picture to show them."""
     if plays.render is not None or not plays.people:
         return
     why = (
-        "the environment hands over its own rgb_array frames, and the platform "
-        "cannot paint a bitmap yet: the surface commands are shapes, text, and "
-        "named sprites"
+        "frames that the environment draws are shown only when the game runs on "
+        "the server and has no scene= of its own"
         if plays.found.draws
         else f"the environment drew nothing ({plays.found.draw_blocked_by})"
     )
     raise ValueError(
         f"the game {plays.key!r} seats a person and has no picture it can show: "
-        f"{why}. Write render= to draw the game from what a step returns. A "
-        "participant cannot play a canvas that stays empty."
+        f'{why}. Make the environment with render_mode="rgb_array", or write '
+        "render= to draw the game from what a step returns."
     )
 
 
@@ -1080,6 +1165,8 @@ class Study:
     activities: tuple[Activity, ...]
     games: Mapping[str, Any]
     game_activities: Mapping[str, GameActivity]
+    # The keys of the game activities that record the observation of each frame.
+    records_observations: frozenset[str]
     talks: Mapping[str, Conversation]
     seats: Mapping[str, Mapping[str, Any]]
     chats: Mapping[str, Conversation]
@@ -1096,6 +1183,9 @@ class Study:
     study_assets: tuple[Asset, ...]
     asset_root: str | None
     state: Mapping[str, State]
+    labels: tuple[Callable[..., Any], ...]
+    login: Any
+    programs: dict[str, Any]
 
     def __init__(
         self,
@@ -1106,14 +1196,35 @@ class Study:
         assets: Sequence[Asset] = (),
         asset_root: str | None = None,
         state: Sequence[State] = (),
+        labels: Sequence[Callable[..., Any]] = (),
+        login: Any = None,
     ) -> None:
+        # How a participant signs in before the study, written as ``Google()``
+        # (``mug.login``). None: anyone with the address can take the study.
+        object.__setattr__(self, "login", login)
+        # Functions that add facts to each training example of the data export
+        # (``mug.labels``). The study only holds them; the export calls them.
+        object.__setattr__(self, "labels", tuple(labels))
         if not steps:
             raise ValueError("a study needs at least one activity")
         written = [_as_step(step) for step in steps]
         keys = [step.activity.key for step in written]
         if len(set(keys)) != len(keys):
-            raise ValueError("a study names each activity once")
+            twice = sorted({key for key in keys if keys.count(key) > 1})
+            raise ValueError(
+                f"a study names each activity once, and this study uses "
+                f"{', '.join(map(repr, twice))} more than one time"
+            )
         object.__setattr__(self, "activities", tuple(step.activity for step in written))
+        object.__setattr__(
+            self,
+            "programs",
+            {
+                step.activity.key: step.program
+                for step in written
+                if step.program is not None
+            },
+        )
         object.__setattr__(
             self,
             "games",
@@ -1131,6 +1242,13 @@ class Study:
                 for step in written
                 if step.plays is not None
             },
+        )
+        object.__setattr__(
+            self,
+            "records_observations",
+            frozenset(
+                step.activity.key for step in written if step.record_observations
+            ),
         )
         object.__setattr__(
             self,
@@ -1216,6 +1334,23 @@ class Study:
         object.__setattr__(self, "asset_root", asset_root)
         object.__setattr__(self, "state", declared(state))
 
+    def run(
+        self, *, port: int = 8000, data: str = "mug-data.db", debug: bool = False
+    ) -> None:
+        """Start the study on this computer. Stop it with Ctrl+C.
+
+        Write ``study.run()`` at the end of the file, then ``python study.py``.
+        The recorded data is kept in the file ``data``, so it is still there
+        after a restart; ``mug data out`` writes it as tables. When ``MUG_PG_DSN``
+        is set, the data goes to Postgres instead. ``debug=True`` shows what each
+        model was asked and what it answered, in a panel on the study screen.
+        """
+        # The study is below the application in the layers. This one import is
+        # the permitted exception (pyproject.toml), so that a study starts itself.
+        from mug.app import run
+
+        run(self, port=port, data=data, debug=debug)
+
     def comparison(self, key: str) -> Comparison:
         """Return the author's comparison for one comparison activity."""
         return self.comparisons[key]
@@ -1299,4 +1434,5 @@ __all__ = [
     "Text",
     "Treatment",
     "Unit",
+    "Workspace",
 ]
