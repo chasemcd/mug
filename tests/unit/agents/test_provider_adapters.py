@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import os
 import socket
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -498,6 +499,9 @@ async def test_the_ollama_adapter_runs_through_the_provider_runtime() -> None:
 
 def _ollama_is_up(host: str = "localhost", port: int = 11434) -> bool:
     """Return whether a local Ollama runner accepts a connection."""
+    # A live model is loaded onto the GPU, so these tests run only when asked for.
+    if os.environ.get("MUG_LIVE_MODELS") != "1":
+        return False
     try:
         with socket.create_connection((host, port), timeout=0.25):
             return True
@@ -534,9 +538,10 @@ async def test_a_live_ollama_runner_answers() -> None:
     completion = await adapter(call)
 
     assert completion.outcome == "completed"
-    assert isinstance(completion.output, dict)
-    assert isinstance(completion.output["text"], str)
-    assert completion.output["text"]
+    output = cast("dict[str, Any]", cast("object", completion.output))
+    assert isinstance(output, dict)
+    assert isinstance(output["text"], str)
+    assert output["text"]
 
 
 class _Overlapping:

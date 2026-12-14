@@ -51,16 +51,7 @@ nav:
   - Home: index.md
   - Getting Started:
     - Installation: getting-started/installation.md
-    - "Quick Start: Single Player": getting-started/quick-start.md
-    - "Quick Start: Multiplayer": getting-started/quick-start-multiplayer.md
-  - Core Concepts:
-    - Scenes: core-concepts/scenes.md
-    - Stager: core-concepts/stager.md
-    - Participants & Data Collection: core-concepts/participants-and-data.md
-    - Surface API: core-concepts/surface-api.md
-    - Rendering System: core-concepts/rendering-system.md
-    - Browser-Side Execution: core-concepts/pyodide-mode.md
-    - Server Mode: core-concepts/server-mode.md
+    - Quick Start: getting-started/quick-start.md
   - Architecture:
     - Overview: architecture/index.md
     - North-Star Architecture: architecture/north-star.md
@@ -201,8 +192,3 @@ nav:
       - "ADR 0015: Governance Out of Scope": architecture/decisions/0015-governance-out-of-scope.md
   - Examples:
     - Overview: examples/index.md
-    - Mountain Car: examples/mountain-car.md
-    - "Slime Volleyball: Human-AI": examples/slime-volleyball-hai.md
-    - "Slime Volleyball: Human-Human": examples/slime-volleyball-hh.md
-    - "Overcooked: Human-AI": examples/overcooked-human-ai.md
-    - "Overcooked: Human-Human": examples/overcooked-client-side.md

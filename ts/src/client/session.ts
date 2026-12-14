@@ -122,6 +122,21 @@ export interface ChatNoticeFrame {
   message: string;
 }
 
+/** The shared document of a workspace, or a change that a partner made to it. */
+export interface DocFrame {
+  type: 'doc';
+  text: string;
+  /** The text the change was made from. Absent on the first document. */
+  base?: string;
+  /** Who made the change. Absent on the first document. */
+  author_actor_id?: string;
+}
+
+/** The partner in a workspace chose to say nothing. */
+export interface ChatQuietFrame {
+  type: 'chat_quiet';
+}
+
 /** A model turn that was still running when this connection opened. */
 export interface ChatPendingFrame {
   type: 'chat_pending';
@@ -253,6 +268,8 @@ export interface SessionHandlers {
   /** A model turn was already running when this connection opened. */
   onChatPending?(frame: ChatPendingFrame): void;
   onChatNotice?(frame: ChatNoticeFrame): void;
+  onDoc?(frame: DocFrame): void;
+  onChatQuiet?(frame: ChatQuietFrame): void;
   /** The turn is asking the participant to choose between candidate replies. */
   onChatCandidates?(frame: ChatCandidatesFrame): void;
   onChatCandidatesError?(frame: ChatCandidatesErrorFrame): void;
@@ -312,6 +329,8 @@ type IncomingFrame =
   | IntervalFrame
   | ChatPendingFrame
   | ChatNoticeFrame
+  | DocFrame
+  | ChatQuietFrame
   | ChatCandidatesFrame
   | ChatCandidatesErrorFrame
   | ChatCandidatesAckFrame
@@ -506,6 +525,11 @@ export class ParticipantSession {
     void this.send(JSON.stringify({ type: 'interval_done' }));
   }
 
+  /** Send the participant's version of the shared document of a workspace. */
+  sendDoc(text: string): void {
+    void this.send(JSON.stringify({ type: 'doc', text }));
+  }
+
   /** Leave the conversation, so the flow moves on to the next activity. */
   sendChatEnd(): void {
     void this.send(JSON.stringify({ type: 'chat_end' }));
@@ -657,6 +681,12 @@ export class ParticipantSession {
         break;
       case 'chat_notice':
         this.config.handlers.onChatNotice?.(message);
+        break;
+      case 'doc':
+        this.config.handlers.onDoc?.(message);
+        break;
+      case 'chat_quiet':
+        this.config.handlers.onChatQuiet?.(message);
         break;
       case 'chat_candidates':
         this.config.handlers.onChatCandidates?.(message);

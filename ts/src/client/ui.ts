@@ -92,11 +92,82 @@ export interface GameDelivery {
  * then said the participant played a game.
  */
 export interface ChatDelivery {
-  kind: 'chat';
+  /** A workspace is a conversation with a shared document beside it. */
+  kind: 'chat' | 'workspace';
   activity_key: string;
   occurrence_key?: string;
   /** What the screen calls a speaker, to the name of a declared picture. */
   icons?: Record<string, string>;
+}
+
+/** The shared document of a workspace, while it is on the screen. */
+export interface WorkspaceScreen {
+  /** Where the conversation is drawn. */
+  talk: HTMLElement;
+  /**
+   * Show a version of the document. `base` is the text that a partner made the
+   * change from: when the participant typed after that text, their typing stays.
+   */
+  show(text: string, base: string | undefined, byPartner: boolean): void;
+}
+
+/**
+ * Draw a workspace: one shared document, and room for the conversation beside
+ * it. A change by the participant is sent after they stop typing for a short time.
+ */
+export function renderWorkspace(
+  app: HTMLElement,
+  onEdit: (text: string) => void,
+): WorkspaceScreen {
+  app.innerHTML = '';
+  const frame = document.createElement('div');
+  frame.className = 'workspace';
+  const side = document.createElement('section');
+  side.className = 'workdoc';
+  const name = document.createElement('label');
+  name.className = 'workdoc__name';
+  name.htmlFor = 'workspace-document';
+  name.textContent = 'The shared document';
+  const box = document.createElement('textarea');
+  box.id = 'workspace-document';
+  box.dataset['testid'] = 'workspace-document';
+  box.spellcheck = false;
+  const state = document.createElement('p');
+  state.className = 'hint';
+  state.dataset['testid'] = 'workspace-state';
+  state.setAttribute('role', 'status');
+  state.textContent = 'You and your partner can both change this document.';
+  side.append(name, box, state);
+  const talk = document.createElement('div');
+  talk.className = 'worktalk';
+  frame.append(side, talk);
+  app.appendChild(frame);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let sent = '';
+  box.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (box.value === sent) {
+        return;
+      }
+      sent = box.value;
+      onEdit(sent);
+    }, 1500);
+  });
+  return {
+    talk,
+    show(text, base, byPartner) {
+      if (base !== undefined && box.value !== base) {
+        return;
+      }
+      box.value = text;
+      sent = text;
+      if (byPartner) {
+        state.textContent = 'Your partner changed the document.';
+      }
+    },
+  };
 }
 
 /**

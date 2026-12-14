@@ -29,7 +29,11 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from mug.game.runtime import EpisodeSummary
-from mug.game.trajectory import TRAJECTORY_MEDIA_TYPE, trajectory_bytes
+from mug.game.trajectory import (
+    TRAJECTORY_MEDIA_TYPE,
+    trajectory_bytes,
+    without_observations,
+)
 from mug.game.types import EpisodeBoundary, GameTransition
 from mug.kernel import (
     ArtifactRef,
@@ -68,6 +72,7 @@ def _aggregate(
     trajectory: ArtifactRef | None,
     activity_key: str | None,
     anchors: ArtifactRef | None,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     """Draft the episode aggregate state the capture commit records.
 
@@ -101,6 +106,9 @@ def _aggregate(
         aggregate["trajectory"] = trajectory.model_dump(mode="json", exclude_none=True)
     if activity_key is not None:
         aggregate["activity_key"] = activity_key
+    if seed is not None:
+        # The seed the environment was reset with, so the run can be played again.
+        aggregate["seed"] = seed
     if anchors is not None:
         # What was said while this run played, and at which frame. The episode is
         # where it belongs: a replay that has the episode then has the trajectory
@@ -155,6 +163,7 @@ async def _stage_trajectory(
     new_upload_id: Callable[[], str] | None,
     now: Callable[[], str] | None,
     data_handling: DataHandlingRef,
+    keep_observations: bool,
 ) -> ArtifactRef | None:
     """Stage the run's recorded values as one artifact, or answer that there are none.
 
@@ -166,9 +175,12 @@ async def _stage_trajectory(
         return None
     if new_artifact_id is None or new_upload_id is None or now is None:
         return None
+    frames = summary.trajectory
+    if not keep_observations:
+        frames = [without_observations(frame) for frame in frames]
     return await stage_artifact(
         artifacts,
-        data=trajectory_bytes(summary.trajectory),
+        data=trajectory_bytes(frames),
         media_type=TRAJECTORY_MEDIA_TYPE,
         new_artifact_id=new_artifact_id,
         new_upload_id=new_upload_id,
@@ -192,6 +204,8 @@ async def capture_episode(
     data_handling: DataHandlingRef = _RESEARCH,
     activity_key: str | None = None,
     anchors: ArtifactRef | None = None,
+    keep_observations: bool = False,
+    seed: int | None = None,
 ) -> CommandReceipt:
     """Commit an episode's transitions, boundary, and recorded trajectory.
 
@@ -209,6 +223,11 @@ async def capture_episode(
     conversation in one interaction -- records it, so the two orderings can be laid
     against each other without being merged into one. An activity with no
     conversation records none, and a reader can tell that from the episode.
+
+    ``keep_observations`` records the observation of each frame, and the picture
+    of each frame of an environment that draws its own. They are not recorded by
+    default, because a run can be made again from its ``seed`` and its actions.
+    ``seed`` is the seed the environment was reset with.
     """
     trajectory = await _stage_trajectory(
         summary,
@@ -217,6 +236,7 @@ async def capture_episode(
         new_upload_id=new_upload_id,
         now=now,
         data_handling=data_handling,
+        keep_observations=keep_observations,
     )
     events = [_ledger_event(transition) for transition in summary.transitions]
     events.append(_ledger_event(summary.boundary))
@@ -239,6 +259,7 @@ async def capture_episode(
             trajectory,
             activity_key,
             anchors,
+            seed,
         ),
         events=events,
         result=result,

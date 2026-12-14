@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from mug.game.capture import capture_episode
 from mug.game.capture_parts import FRAMES_PER_PART, ClaimedPart
 from mug.game.determinism import state_hash_source
+from mug.game.environments import with_dependencies_pinned
 from mug.game.keys import Bindings, chords, single_keys
 from mug.game.runtime import EpisodeSummary
 from mug.game.types import EpisodeBoundary, GameTransition
@@ -126,9 +127,14 @@ class BrowserGameSpec:
     fps: int = 30
     max_steps: int = 200
     countdown_seconds: int = 3
+    # Show a "Play" button when the game is ready, and start on the click.
+    start_button: bool = False
     input_mode: str = "pressed_keys"
     partner: BrowserPartner | None = None
     verification: str = "deterministic"
+    # Whether the observation of each frame is recorded. The seed is recorded
+    # always, so a run that repeats can be made again without them.
+    record_observations: bool = False
     server_notes: str | None = field(default=None)
 
     def __post_init__(self) -> None:
@@ -189,7 +195,7 @@ def client_manifest(
         "interaction_id": interaction_id,
         "seat_key": seat_key,
         "source_bundle": spec.source_bundle,
-        "requires": list(spec.requires),
+        "requires": list(with_dependencies_pinned(spec.requires)),
         "action_bindings": single_keys(spec.action_bindings),
         "action_chords": chords(spec.action_bindings),
         "default_action": spec.default_action,
@@ -204,6 +210,7 @@ def client_manifest(
         # exists to remove.
         "frames_per_part": FRAMES_PER_PART,
         "countdown_seconds": spec.countdown_seconds,
+        "start_button": spec.start_button,
         "state_hash_source": state_hash_source(),
     }
 
@@ -372,6 +379,8 @@ async def capture_browser_episode(
     new_upload_id: Callable[[], str] | None = None,
     now: Callable[[], str] | None = None,
     activity_key: str | None = None,
+    keep_observations: bool = False,
+    seed: int | None = None,
 ) -> CommandReceipt:
     """Commit a client-run episode under browser authority, fenced by generation.
 
@@ -404,6 +413,8 @@ async def capture_browser_episode(
         new_upload_id=new_upload_id,
         now=now,
         activity_key=activity_key,
+        keep_observations=keep_observations,
+        seed=seed,
     )
 
 

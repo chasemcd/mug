@@ -11,7 +11,7 @@ scene with sliders and a text box, and recorded the answer as free-form scene da
 
 Run it with::
 
-    uv run uvicorn examples.cogrid.overcooked_human_ai:app
+    uv run python -m examples.cogrid.overcooked_human_ai
 
 Install the environment first: ``uv pip install cogrid==0.3.2``. The trained
 partner needs ``uv pip install onnxruntime``.
@@ -36,9 +36,8 @@ from examples.cogrid.env import (
 )
 from examples.cogrid.partners import exported_partner, scripted_chef
 from examples.cogrid.sprites import overcooked_assets
-from mug.app import build_app_from_env
+from mug import Bot, Choice, Form, Game, Human, Likert, Page, Study, Text
 from mug.authoring import Axis, Comparison
-from mug.content import Bot, Choice, Form, Game, Human, Likert, Page, Study, Text
 
 INSTRUCTIONS = pages.instructions(partner=pages.HUMAN_AI, rounds=pages.TWO_ROUNDS)
 
@@ -144,13 +143,5 @@ def overcooked_human_ai_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study.
-
-    Nothing is mounted beside the study: each round names the game it runs, so
-    there is no study-wide game for one of them to fall back to.
-    """
-    return build_app_from_env(study=overcooked_human_ai_study())
-
-
-app = build()
+if __name__ == "__main__":
+    overcooked_human_ai_study().run()

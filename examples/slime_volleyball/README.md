@@ -24,7 +24,7 @@ neither: an environment and its policies are the study's own choice.
 | `human_human.py` | Another participant | browser peer-to-peer |
 
 ```bash
-uv run uvicorn examples.slime_volleyball.human_heuristic:app
+uv run python -m examples.slime_volleyball.human_heuristic
 ```
 
 `human_human` gates entry on a launch ticket: the application prints one at

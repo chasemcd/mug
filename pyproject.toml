@@ -38,8 +38,7 @@ mug = "mug.cli:main"
 postgres = [
     "asyncpg>=0.31.0",
 ]
-# The ASGI server that runs the new application (mug.app). Distinct from the
-# legacy ``server`` extra, which runs the old Flask/SocketIO stack.
+# The ASGI server that runs the application (mug.app).
 serve = [
     "uvicorn[standard]>=0.30",
 ]
@@ -56,16 +55,6 @@ game = [
 # provider runtime imports no HTTP library, so this stays optional.
 llm = [
     "httpx>=0.27",
-]
-server = [
-    "eventlet",
-    "flask",
-    "flask-login>=0.6.3",
-    "flask-socketio",
-    "gymnasium",
-    "msgpack",
-    "pandas",
-    "flatten_dict",
 ]
 test = [
     "pytest>=8.0",
@@ -110,22 +99,15 @@ markers = [
 [tool.ruff]
 target-version = "py310"
 line-length = 88
-# The legacy runtime is not held to the new standard; the rewrite lives in
-# `mug/kernel` and later families.
-extend-exclude = [
-    "mug/server",
-    "mug/scenes",
-    "mug/configurations",
-    "mug/rendering",
-    "mug/utils",
-]
+# The Phase-0 contract harness predates the coding standard and runs under pytest
+# only.
+extend-exclude = ["tests/architecture"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "TID", "RUF"]
 
 [tool.pyright]
-# Strict typing for the rewrite only (coding-standard P9). The legacy runtime is
-# excluded until it is removed.
+# Strict typing (coding-standard P9).
 venvPath = "."
 venv = ".venv"
 include = [
@@ -178,63 +160,6 @@ reportMissingTypeStubs = false
 root_package = "mug"
 
 [[tool.importlinter.contracts]]
-name = "New runtime does not import the legacy runtime"
-type = "forbidden"
-source_modules = [
-    "mug.cli",
-    "mug.app",
-    "mug.mounts",
-    "mug.participant",
-    "mug.participant_chat",
-    "mug.participant_comparison",
-    "mug.participant_elicit",
-    "mug.participant_screening",
-    "mug.participant_p2p",
-    "mug.participant_p2p_capture",
-    "mug.participant_p2p_edge",
-    "mug.participant_p2p_types",
-    "mug.launch",
-    "mug.returns",
-    "mug.agents",
-    "mug.kernel",
-    "mug.runtime",
-    "mug.storage",
-    "mug.events",
-    "mug.jobs",
-    "mug.authoring",
-    "mug.platform",
-    "mug.workers",
-    "mug.identity",
-    "mug.visits",
-    "mug.casting",
-    "mug.interactions",
-    "mug.client",
-    "mug.game",
-    "mug.conversation",
-    "mug.scheduling",
-    "mug.providers",
-    "mug.tools",
-    "mug.memory",
-    "mug.replay",
-    "mug.content",
-    "mug.preferences",
-    "mug.export",
-    "mug.edge",
-    "mug.realtime",
-    "mug.gateway",
-    "mug.admission",
-    "mug.observability",
-    "mug.nodes",
-]
-forbidden_modules = [
-    "mug.server",
-    "mug.scenes",
-    "mug.configurations",
-    "mug.rendering",
-    "mug.utils",
-]
-
-[[tool.importlinter.contracts]]
 name = "Layered architecture (dependencies point inward)"
 type = "layers"
 layers = [
@@ -262,3 +187,5 @@ layers = [
     "mug.storage | mug.events | mug.jobs | mug.returns | mug.admission | mug.observability",
     "mug.kernel",
 ]
+# ``study.run()`` starts the application: one import inside that method.
+ignore_imports = ["mug.content.study -> mug.app"]

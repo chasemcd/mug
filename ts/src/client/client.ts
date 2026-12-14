@@ -50,6 +50,8 @@ import {
   Panes,
   CompleteDelivery,
   renderChat,
+  renderWorkspace,
+  WorkspaceScreen,
   renderPanes,
   renderComparison,
   renderComplete,
@@ -172,6 +174,7 @@ export class ParticipantClient {
   private meshManifest: MeshManifest | null = null;
   private meshPreload: Promise<MeshRuntime> | null = null;
   private chat: ChatScreen | null = null;
+  private workspace: WorkspaceScreen | null = null;
   // The channels this participant is in. A channel they are not in never reaches
   // the client, so this is the whole of what their screen can show.
   private chatChannels: string[] = [];
@@ -279,6 +282,14 @@ export class ParticipantClient {
         // that is slow and one the participant can tell is broken.
         onChatNotice: (frame) =>
           this.chat?.notice(frame.message ?? 'The assistant could not reply.'),
+        onDoc: (frame) =>
+          this.workspace?.show(
+            frame.text,
+            frame.base,
+            frame.author_actor_id !== undefined,
+          ),
+        // The partner in a workspace chose to say nothing.
+        onChatQuiet: () => this.chat?.waiting(false),
         onChatCandidates: (frame) => {
           // One key per elicited turn, so a retry of the same judgement replays
           // rather than recording a second one (NS-10).
@@ -409,6 +420,16 @@ export class ParticipantClient {
       void this.startBrowserGame(delivery as GameDelivery);
     } else if (delivery.kind === 'game' && (delivery as GameDelivery).mode === 'peer') {
       void this.startPeerGame(delivery as GameDelivery);
+    } else if (delivery.kind === 'workspace') {
+      this.workspace = renderWorkspace(this.config.app, (text) =>
+        this.session.sendDoc(text),
+      );
+      this.startChat(
+        this.workspace.talk,
+        true,
+        (delivery as ChatDelivery).icons ?? {},
+        false,
+      );
     } else if (delivery.kind === 'chat') {
       // A conversation is its own activity kind. The mode on a game is the older
       // spelling and still arrives, so both reach the same screen.
@@ -704,6 +725,36 @@ export class ParticipantClient {
     banner.remove();
   }
 
+  // What the participant sees on the game while it loads: a spinning wheel and
+  // "Loading...", and then a "Play" button if the study asked for one. A blank
+  // canvas looks broken.
+  private showLoading(): HTMLElement {
+    const cover = document.createElement('div');
+    cover.className = 'game-loading';
+    cover.setAttribute('role', 'status');
+    const wheel = document.createElement('div');
+    wheel.className = 'game-loading__wheel';
+    const words = document.createElement('p');
+    words.textContent = 'Loading...';
+    cover.append(wheel, words);
+    (this.gameContainer ?? this.config.app).appendChild(cover);
+    return cover;
+  }
+
+  // Resolve when the participant clicks "Play".
+  private playClicked(cover: HTMLElement): Promise<void> {
+    cover.replaceChildren();
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.className = 'btn btn--primary';
+    play.textContent = 'Play';
+    cover.appendChild(play);
+    play.focus();
+    return new Promise((resolve) => {
+      play.addEventListener('click', () => resolve(), { once: true });
+    });
+  }
+
   private async startServerGame(delivery: GameDelivery): Promise<void> {
     this.inputMode = 'server';
     this.playing = delivery;
@@ -753,10 +804,15 @@ export class ParticipantClient {
       this.report('the browser game is missing its manifest', false);
       return;
     }
+    const cover = this.showLoading();
     try {
       this.startPreload(manifest);
       this.report('preparing the environment...', true);
       const runtime = await this.preloadPromise!;
+      if (manifest.start_button) {
+        await this.playClicked(cover);
+      }
+      cover.remove();
       await this.countdown(delivery.countdown);
       // Each slice is reported as it is played, so a participant who shuts the
       // tab part-way through leaves the frames they played rather than nothing.
@@ -793,6 +849,7 @@ export class ParticipantClient {
     host?: HTMLElement,
     writes = true,
     icons: Record<string, string> = {},
+    composed = host !== undefined,
   ): void {
     this.chat = renderChat(
       host ?? this.config.app,
@@ -808,7 +865,7 @@ export class ParticipantClient {
           }),
         onSkip: () => this.session.sendChatCandidateSkip(),
       },
-      host !== undefined,
+      composed,
       writes,
       icons,
       (name) => this.assets.url(name),

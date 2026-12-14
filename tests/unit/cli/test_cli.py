@@ -237,7 +237,7 @@ async def test_stop_refuses_a_deployment_nothing_recorded() -> None:
 
 def test_git_provenance_reads_the_working_tree() -> None:
     """The provenance reader turns git output into a provenance ref."""
-    replies = {
+    replies: dict[tuple[str, ...], str] = {
         ("rev-parse", "HEAD"): "f" * 40,
         ("rev-parse", "--abbrev-ref", "HEAD"): "feature/x",
         ("status", "--porcelain"): " M file.py",

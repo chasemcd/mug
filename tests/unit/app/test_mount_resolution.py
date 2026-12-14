@@ -220,23 +220,14 @@ def test_two_people_at_one_environment_is_one_table() -> None:
     assert len(resolved.agent_game.human_seats) == 2
 
 
-def test_a_browser_run_is_resolved_and_refused_rather_than_run_wrongly() -> None:
-    """The resolution is right and the platform says what it cannot do yet.
-
-    A browser run needs a Python program carried into the participant's browser that
-    builds the environment and draws each frame. Writing that program from a named
-    environment is not built, so the refusal says so and names the two ways out. It
-    is said out loud rather than resolved to a server run behind the author's back:
-    a browser run and a server run are verified differently, and a study that asked
-    for one and got the other would not know.
-    """
+def test_a_browser_run_of_one_person_has_no_runtime_on_the_server() -> None:
+    """The browser steps it, with a program that MUG writes from the study."""
     study = Study(
         Game("drive", _hill(), runs="browser", seats={"agent": Human()}, render=_drawn)
     )
 
     assert mount_kind(study.game_activities["drive"]) == "browser_game"
-    with pytest.raises(MountRefused, match="cannot yet write the browser program"):
-        mounts_for(study, derived_id=_derived)
+    assert mounts_for(study, derived_id=_derived)["drive"].kind == "browser_game"
 
 
 def test_two_people_in_a_browser_resolve_to_a_mesh() -> None:

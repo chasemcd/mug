@@ -1,7 +1,8 @@
 # Examples
 
 Each directory is one study a researcher can read, copy, and run. A study is
-written with the authoring API (`mug.content`, `mug.authoring`) and started with
+written with the names of `from mug import ...` and started with `study.run()`.
+Three examples that pair two browsers still use the older
 `build_app_from_env`. The platform stays generic: the environment, the policies,
 and the words a participant reads all live here, beside the study.
 
@@ -10,7 +11,7 @@ These documents use ASD-STE100 Simplified Technical English.
 ## Run one
 
 ```bash
-uv run uvicorn examples.mountain_car.native_demo:app
+uv run python -m examples.mountain_car.native_demo
 ```
 
 Set `MUG_PG_DSN` to run on Postgres instead of the in-memory store. A study that
@@ -32,9 +33,11 @@ participant needs a ticket of their own.
 | `cogrid/overcooked_human_ai_browser` | The same task with **nothing on the server**: the kitchen and the trained partner both run in the participant's browser | browser (Pyodide + onnxruntime-web) | `cogrid` |
 | `cogrid/overcooked_human_human` | Two people in one kitchen | browser peer-to-peer | `cogrid` |
 | `cogrid/overcooked_server_auth` | The same two people, with the server stepping | server | `cogrid` |
+| `cogrid/overcooked_llm_chat` | A language model plays the other chef **and talks** with the participant while it plays | server | `cogrid` (needs an Ollama runner) |
+| `cogrid/overcooked_llm_selfplay` | Two language-model chefs play and talk; you watch. Not a study: nobody is enrolled | server | `cogrid` (needs an Ollama runner) |
 | `preference_chat/ollama` | Two candidate replies judged inside a live conversation, on a model on your own machine | chat | none (needs a local Ollama runner) |
 | `preference_chat/anthropic` | The same study on a hosted Anthropic model | chat | none (needs `ANTHROPIC_API_KEY`) |
-| `footsies/` | **Nothing to run.** The Unity capability is undecided — see its README and ADR-0016 | — | — |
+| `footsies/study` | A fighting game whose rules are C code, compiled to WebAssembly and run in the participant's browser, drawn with animated sprites. The opponent is a place-holder | browser (Pyodide) | `footsies-gym` (needs a release with browser support: see its README) |
 
 Two pairs of examples are deliberately the same study twice. The `mountain_car`
 demos differ only in **where the environment steps**, and the `preference_chat`
@@ -127,4 +130,4 @@ are in git history at commit `7d92d9e` if a behaviour needs to be compared.
 
 What changed is recorded where it matters: `cogrid/README.md` on the layout
 choice, `slime_volleyball/README.md` on chorded keys, and `footsies/README.md` on
-the capability that has no replacement yet.
+what the browser game still needs.

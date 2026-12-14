@@ -642,9 +642,7 @@ def test_the_browser_bundle_steps_and_draws_what_the_server_would() -> None:
 # the application a Python bundle, because a browser run supplies the program it runs
 # and the platform does not write that program for a named environment yet.
 CARRY_A_BUNDLE = {
-    "examples/cogrid/overcooked_human_ai_browser.py",
     "examples/cogrid/overcooked_human_human.py",
-    "examples/mountain_car/browser_demo.py",
     "examples/slime_volleyball/human_human.py",
     "examples/tandem/study.py",
 }
@@ -654,8 +652,8 @@ def test_a_server_run_example_hands_over_the_study_and_nothing_else() -> None:
     """The whole claim of the redesign, checked against every example that ships.
 
     A study names its environment and the platform resolves the rest, so an example
-    that runs on the server passes ``study=`` and no second keyword. The five that do
-    pass one are the browser and peer-to-peer studies, and they are named here rather
+    that runs on the server passes ``study=`` and no second keyword. The three that do
+    pass one are the peer-to-peer studies, and they are named here rather
     than allowed silently -- so an example that quietly went back to writing a
     specification fails, and one that is ported is noticed here.
     """

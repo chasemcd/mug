@@ -70,7 +70,7 @@ _RESULT_SCHEMA_NAME = "mug.command-result.visit-transition"
 _AuthoringKey = Annotated[
     str, Field(pattern=r"^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$", max_length=128)
 ]
-_ActivityKind = Literal["form", "content", "game", "chat", "comparison"]
+_ActivityKind = Literal["form", "content", "game", "chat", "workspace", "comparison"]
 
 
 class FlowActivity(KernelModel):
@@ -268,6 +268,8 @@ def present(
         # recorded kind said the participant played one and the screen that rendered
         # it said "chat" -- two names for one activity, and the wrong one recorded.
         return {"kind": "chat", **where}
+    if activity.kind == "workspace":
+        return {"kind": "workspace", **where}
     return {"kind": "game", **where}
 
 

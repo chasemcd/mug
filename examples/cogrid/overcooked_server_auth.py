@@ -11,7 +11,7 @@ frame, which a fast game feels and this one does not.
 
 Run it with::
 
-    uv run uvicorn examples.cogrid.overcooked_server_auth:app
+    uv run python -m examples.cogrid.overcooked_server_auth
 
 Install the environment first: ``uv pip install cogrid==0.3.2``.
 """
@@ -32,8 +32,7 @@ from examples.cogrid.env import (
     render,
 )
 from examples.cogrid.sprites import overcooked_assets
-from mug.app import build_app_from_env
-from mug.content import Choice, Form, Game, Human, Likert, Page, Study, Text
+from mug import Choice, Form, Game, Human, Likert, Page, Study, Text
 
 INSTRUCTIONS = pages.instructions(partner=pages.HUMAN_HUMAN)
 
@@ -86,9 +85,5 @@ def overcooked_server_auth_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study."""
-    return build_app_from_env(study=overcooked_server_auth_study())
-
-
-app = build()
+if __name__ == "__main__":
+    overcooked_server_auth_study().run()

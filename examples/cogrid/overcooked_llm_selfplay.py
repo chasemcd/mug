@@ -9,7 +9,7 @@ Run it::
 
     ollama serve
     ollama signin   # the chef runs on gpt-oss:120b-cloud
-    uv run uvicorn examples.cogrid.overcooked_llm_selfplay:app
+    uv run python -m examples.cogrid.overcooked_llm_selfplay
 
 and open http://127.0.0.1:8000. The backtick key opens the drawer that says what
 each chef was asked, what came back, and what it did about it -- this study runs
@@ -33,8 +33,6 @@ These modules use ASD-STE100 Simplified Technical English.
 
 from __future__ import annotations
 
-from typing import Any
-
 from examples.cogrid import pages
 from examples.cogrid.chef_agent import TalkingChef
 from examples.cogrid.env import (
@@ -56,10 +54,8 @@ from examples.cogrid.overcooked_llm_chat import (
     OLLAMA_URL,
 )
 from examples.cogrid.sprites import CHEF_ICONS, overcooked_assets
+from mug import Chat, Game, LLMAgent, Model, Page, Study
 from mug.agents.adapters import adapter_for
-from mug.app import build_app_from_env
-from mug.authoring import LLMAgent
-from mug.content import Chat, Game, Model, Page, Study
 from mug.providers import ProviderAdapter
 
 # The kitchen the pair cooks in, and how long a round lasts. One round: nobody is
@@ -145,20 +141,6 @@ def local_study() -> Study:
     )
 
 
-def build() -> Any:
-    """Build the application that runs this."""
-    # Always in debug mode: the drawer is the point of watching two models cook.
-    return build_app_from_env(study=local_study(), debug=True)
-
-
-app = build()
-
-__all__ = [
-    "LAYOUT",
-    "ROUND_STEPS",
-    "LocalChef",
-    "app",
-    "build",
-    "local_study",
-    "overcooked_llm_selfplay_study",
-]
+if __name__ == "__main__":
+    # Debug mode is always on: to watch the models think is the purpose here.
+    local_study().run(debug=True)

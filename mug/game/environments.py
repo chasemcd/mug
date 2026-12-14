@@ -197,6 +197,28 @@ def env_bases() -> tuple[type, ...]:
     return bases
 
 
+def as_factory(source: Any) -> Any:
+    """Return what builds the environment, from what a study wrote for it.
+
+    A study may write a Gymnasium id, such as ``"CartPole-v1"``. This function
+    changes the id into a call that builds that environment. An environment that
+    is already built is refused, because each participant needs a new one.
+    """
+    if isinstance(source, str):
+        make: Any = importlib.import_module("gymnasium").make
+        # The environment draws its own frames, for a game with no ``render``.
+        return functools.partial(make, source, render_mode="rgb_array")
+    if isinstance(source, env_bases()):
+        raise EnvironmentRefused(
+            f"a game was given an environment that is already built "
+            f"({type(source).__name__}). Each participant needs a new one, so give "
+            'the game what builds it: a Gymnasium id such as "CartPole-v1", an '
+            "environment class, or a function of your own that returns the "
+            "environment."
+        )
+    return source
+
+
 def _build(source: EnvFactory) -> tuple[Any, str, str]:
     """Build the environment once, and return the call that rebuilds it elsewhere.
 
@@ -206,12 +228,6 @@ def _build(source: EnvFactory) -> tuple[Any, str, str]:
     the moment an environment that cannot be built at all says so, rather than at the
     first participant.
     """
-    if isinstance(source, str):
-        raise EnvironmentRefused(
-            f"a game activity is given something callable, not the registered id "
-            f"{source!r}: write functools.partial(gymnasium.make, {source!r}) instead, "
-            "so that what builds an environment is one kind of thing everywhere"
-        )
     if not callable(source):
         raise EnvironmentRefused(
             "a game activity names something that builds its environment and takes no "
@@ -484,14 +500,97 @@ def _travels(source: Any, module: str) -> tuple[tuple[str, ...], tuple[str, ...]
     return tuple(sorted(set(pins))), tuple(blocks)
 
 
+def with_dependencies_pinned(requires: Sequence[str]) -> tuple[str, ...]:
+    """Return ``requires`` with what each one depends on pinned in front of it.
+
+    A browser that is told ``cogrid==0.3.2`` installs that version and then chooses
+    the **newest** release of everything it depends on. So the server re-executes
+    the run on one ``gymnasium`` and the participant steps it on another, and a
+    release that Pyodide cannot import breaks a study nobody changed. Each
+    dependency installed here is therefore pinned to the installed version and
+    installed first, so the browser has nothing left to choose.
+
+    A distribution that is not installed here, that Pyodide carries, or that holds
+    compiled code is left to the browser: only Pyodide knows which build it has.
+    """
+    written = {_dist_name(one): one for one in requires}
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        try:
+            found = None if name in PYODIDE_CARRIES else metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            found = None
+        for needed in (found.requires or ()) if found is not None else ():
+            if _needed_in_a_browser(needed.partition(";")[2]):
+                visit(_dist_name(needed))
+        # After what it needs: a package that is installed first would bring the
+        # newest release of each dependency, and the pin that follows would fail.
+        if name in written:
+            ordered.append(written[name])
+        elif found is not None and _cannot_travel(name) is None:
+            ordered.append(f"{name}=={found.version}")
+
+    for one in requires:
+        visit(_dist_name(one))
+    return tuple(ordered)
+
+
+# What a requirement marker reads in the browser runtime (Pyodide).
+_BROWSER: Final[Mapping[str, str]] = {
+    "sys_platform": "emscripten",
+    "platform_system": "Emscripten",
+    "os_name": "posix",
+    "extra": "",
+}
+
+
+def _needed_in_a_browser(marker: str) -> bool:
+    """Say whether a requirement with this marker is installed in a browser.
+
+    An extra is not installed. A requirement that its package excludes from the
+    browser platform (``sys_platform != "emscripten"``) is not installed.
+    """
+    if not marker.strip():
+        return True
+    try:
+        from packaging.markers import InvalidMarker, Marker
+    except ImportError:
+        # shortcut: without ``packaging``, only an extra is skipped.
+        return "extra" not in marker
+    try:
+        return Marker(marker).evaluate(dict(_BROWSER))
+    except InvalidMarker:
+        return True
+
+
+def _dist_name(requirement: str) -> str:
+    """Return the normalized distribution name a requirement string starts with."""
+    end = 0
+    while end < len(requirement) and (
+        requirement[end].isalnum() or requirement[end] in "._-"
+    ):
+        end += 1
+    return requirement[:end].lower().replace("_", "-").replace(".", "-")
+
+
 def _cannot_travel(name: str) -> str | None:
     """Say why one distribution cannot be installed in a participant's browser."""
     if name in PYODIDE_CARRIES:
         return None
     try:
-        found = metadata.distribution(name).files
+        installed = metadata.distribution(name)
     except metadata.PackageNotFoundError:
         return None
+    if "Root-Is-Purelib: true" in (installed.read_text("WHEEL") or ""):
+        # A wheel for all platforms. A library file in it is its own data: one
+        # built for the browser (WebAssembly), for example.
+        return None
+    found = installed.files
     files = cast("Sequence[Any]", found) if found else ()
     compiled = sorted(
         {str(one.name) for one in files if str(one.name).endswith(COMPILED)}
@@ -647,4 +746,5 @@ __all__ = [
     "bundle_for",
     "derive",
     "env_bases",
+    "with_dependencies_pinned",
 ]

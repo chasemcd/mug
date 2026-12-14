@@ -1,20 +1,15 @@
-"""Run the single-participant MountainCar study, stepped on the server.
+"""MountainCar, stepped on the server. One participant.
 
-This is the study entrypoint, and there is nothing left in it but the study. The
-environment is named on the game activity (``examples.mountain_car.study``), so the
-application is given the study and reads the rest off it: no ``GameSpec``, no frame
-rate, no episode bound, no key bindings, and no package pin.
+The study is in ``examples.mountain_car.study``. This file starts it.
 
-Run with::
+Run it from the top folder of the repository::
 
-    uvicorn examples.mountain_car.native_demo:app
+    uv run python -m examples.mountain_car.native_demo
 """
 
 from __future__ import annotations
 
 from examples.mountain_car.study import mountain_car_study
-from mug.app import build_app_from_env
 
-# Set ``MUG_PG_DSN`` to run on Postgres (visits persist across restarts); unset,
-# it runs on the in-memory store.
-app = build_app_from_env(study=mountain_car_study())
+if __name__ == "__main__":
+    mountain_car_study().run()

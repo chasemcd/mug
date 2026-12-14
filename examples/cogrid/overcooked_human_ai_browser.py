@@ -22,7 +22,7 @@ are the server's own re-execution of it.
 
 Run it with::
 
-    uv run uvicorn examples.cogrid.overcooked_human_ai_browser:app
+    uv run python -m examples.cogrid.overcooked_human_ai_browser
 
 Install the environment first: ``uv pip install cogrid==0.3.2``. Nothing else is
 needed on the server -- the model is served to the browser, not run here.
@@ -33,8 +33,7 @@ from __future__ import annotations
 from examples.cogrid import pages
 from examples.cogrid.env import overcooked_browser
 from examples.cogrid.sprites import overcooked_assets
-from mug.app import build_app_from_env
-from mug.content import Choice, Form, Game, Likert, Page, Study, Text
+from mug import Choice, Form, Game, Likert, Page, Study, Text
 
 INSTRUCTIONS = pages.instructions(
     partner=(
@@ -70,7 +69,8 @@ def overcooked_human_ai_browser_study() -> Study:
         # for three would play one and say nothing. The platform refuses that rather
         # than dropping it quietly, and a study that wants three rounds here writes
         # three game activities.
-        Game("play", caption=pages.IN_GAME),
+        # ``program`` is the Python that the browser runs (see ``env``).
+        Game("play", program=overcooked_browser(), caption=pages.IN_GAME),
         Form(
             "post-survey",
             Likert(
@@ -92,12 +92,5 @@ def overcooked_human_ai_browser_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study."""
-    return build_app_from_env(
-        study=overcooked_human_ai_browser_study(),
-        browser_game=overcooked_browser(),
-    )
-
-
-app = build()
+if __name__ == "__main__":
+    overcooked_human_ai_browser_study().run()

@@ -13,6 +13,7 @@ so it loads only where the extra is installed.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any, NamedTuple, cast
@@ -49,8 +50,7 @@ def _info(value: Any) -> Mapping[str, Any]:
     if not isinstance(value, dict) or not value:
         return NO_INFO
     return {
-        str(key): _jsonable(item)
-        for key, item in cast("dict[Any, Any]", value).items()
+        str(key): _jsonable(item) for key, item in cast("dict[Any, Any]", value).items()
     }
 
 
@@ -70,12 +70,37 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def seed_for(episode_id: str) -> int:
+    """Return the seed of one episode, worked out from the id of the episode.
+
+    Each episode has its own id, so each episode has its own seed. The same id
+    always gives the same seed, so a recorded episode can be played again.
+    """
+    return int.from_bytes(hashlib.sha256(episode_id.encode()).digest()[:4], "big")
+
+
+def seeded(env: Any, episode_id: str) -> Any:
+    """Give the environment the seed of this episode, and return the environment.
+
+    An environment that was built with a seed of its own keeps it.
+    """
+    use_seed = getattr(env, "use_seed", None)
+    if callable(use_seed):
+        use_seed(seed_for(episode_id))
+    return env
+
+
 class GymEnv:
     """A Gymnasium environment stepped by the loop, built from a study factory."""
 
     def __init__(self, factory: EnvFactory, *, seed: int | None = None) -> None:
         self._env = factory()
         self._seed = seed
+
+    def use_seed(self, seed: int) -> None:
+        """Take the seed of this episode, unless one was given already."""
+        if self._seed is None:
+            self._seed = seed
 
     def reset(self) -> StepResult:
         """Reset the environment and return its initial observation."""

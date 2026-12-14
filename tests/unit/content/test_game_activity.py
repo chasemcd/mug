@@ -276,24 +276,12 @@ def test_a_person_with_no_picture_at_all_is_refused() -> None:
         )
 
 
-def test_an_environment_that_draws_its_own_frames_is_still_refused() -> None:
-    """The platform paints shapes, text, and named sprites -- never a bitmap.
+def test_own_frames_are_refused_for_a_browser_run() -> None:
+    """A browser must draw the same pixels as the server, so it needs ``render``."""
+    from tests.unit.game.test_own_frames import KEYS, Dot
 
-    An environment that draws and a platform that cannot paint what it drew is the
-    worst possible silence, so it is said out loud. It is the one place the design's
-    "your trained environment needs no drawing code" story does not hold yet, and the
-    refusal is what keeps that from being discovered by a participant.
-    """
-    drawing = pytest.importorskip(
-        "pygame", reason="an environment that really draws is needed here"
-    )
-    del drawing
-    with pytest.raises(ValueError, match="cannot paint a bitmap yet"):
-        Game(
-            "drive",
-            _hill(),
-            seats={"agent": Human()},
-        )
+    with pytest.raises(ValueError, match="only when the game runs on the server"):
+        Game("dot", Dot, runs="browser", seats={"agent": Human()}, **KEYS)
 
 
 def test_a_game_with_nobody_watching_needs_no_picture() -> None:
@@ -308,15 +296,52 @@ def test_a_game_with_nobody_watching_needs_no_picture() -> None:
     assert plays.render is None
 
 
-def test_a_registered_id_is_refused_where_an_author_writes_it() -> None:
-    """A name is neither an environment nor a specification, so it is told apart.
+def test_an_environment_is_named_by_its_gymnasium_id() -> None:
+    """The id is the shortest thing an author can write, so it is accepted."""
+    plays = Study(
+        Game("drive", "MountainCar-v0", seats={"agent": Human()}, render=_drawn)
+    ).game_activities["drive"]
 
-    It reaches the author as advice rather than as a specification that fails much
-    further on, because the registered id is exactly what somebody who has read the
-    older documentation writes.
-    """
-    with pytest.raises(EnvironmentRefused, match=r"functools\.partial"):
-        Game("drive", "MountainCar-v0")
+    assert plays.env().spec.id == "MountainCar-v0"
+
+
+def test_an_environment_that_is_already_built_is_refused_with_advice() -> None:
+    """One built environment cannot serve each participant, and the author is told."""
+    from gymnasium.envs.classic_control.cartpole import CartPoleEnv
+
+    with pytest.raises(EnvironmentRefused, match="already built"):
+        Game("balance", CartPoleEnv(), seats={"agent": Human()})
+
+
+def test_a_model_is_written_as_a_name_and_a_prompt() -> None:
+    """The short form makes an agent that sends its prompt and the conversation."""
+    from mug.authoring.agents import History, Thoughts, Transcript
+
+    agent = Model("llama3.2", prompt="You are a tutor.").agent
+    assert not isinstance(agent, str)
+
+    sent = agent.get_prompt(None, "a", History(), Transcript(), Thoughts())
+    assert agent.model == "llama3.2"
+    assert sent.startswith("You are a tutor.")
+    assert "(nothing yet)" in sent
+
+
+def test_a_model_name_with_no_prompt_is_refused_with_advice() -> None:
+    with pytest.raises(TypeError, match="prompt="):
+        Model("llama3.2")
+
+
+def test_a_study_says_which_activity_is_named_twice() -> None:
+    with pytest.raises(ValueError, match="'a' more than one time"):
+        Study(Page("a", "x"), Page("a", "y"))
+
+
+def test_a_study_imports_its_names_from_one_place() -> None:
+    import mug
+
+    assert mug.Study is Study
+    assert mug.Game is Game
+    assert callable(mug.Study.run)
 
 
 def test_a_seating_written_as_a_list_is_still_refused() -> None:

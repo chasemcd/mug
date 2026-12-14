@@ -7,7 +7,7 @@ and the ``source_bundle`` is the Python the browser runs. The bundle is
 self-contained -- it imports only ``gymnasium`` (installed by ``requires``) and
 defines two names the platform client drives: ``make_env()`` and ``draw()``.
 
-Run the browser demo with ``uvicorn examples.mountain_car.browser_demo:app``.
+Run the browser demo with ``uv run python -m examples.mountain_car.browser_demo``.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from mug.game.browser import BrowserGameSpec
 # The Python the client runs in Pyodide. It defines ``make_env`` (the environment
 # factory) and ``draw`` (the per-frame surface commands in relative coordinates),
 # the browser twin of the server-side factory and render function.
-_SOURCE_BUNDLE = '''
+_SOURCE_BUNDLE = """
 import math
 
 import gymnasium
@@ -67,7 +67,7 @@ def draw(observation):
         {"op": "circle", "id": "car", "relative": True, "color": "#101010",
          "x": car_x, "y": car_y - 0.03, "radius": 0.03},
     ]
-'''
+"""
 
 
 def mountain_car_browser_spec() -> BrowserGameSpec:

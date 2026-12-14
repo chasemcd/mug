@@ -14,15 +14,19 @@ Multi-User Gymnasium (MUG) converts [Gymnasium](https://gymnasium.farama.org/) a
 - **Same environment, training to deployment.** Run user experiments in the browser against the exact same simulation environments you use to train your AI agents without any rewrites or ports.
 - **In-browser execution.** Python environments and AI policies can run client-side for zero-latency experiences for participants. Heavier environments---or those that can't be compiled to run in the browser---can be run on the server.
 - **Multi-human Experiments.** Built-in networking, rollback netcode, and waiting rooms for multi-participant experiments.
-- **Experiment orchestration.** Scene flow, [participant management, and data collection](https://multi-user-gymnasium.readthedocs.io/en/latest/core-concepts/participants-and-data/) out of the box.
-- **Extensive customizability.** Advanced hooks and configuration for custom rendering, matchmaking, scene logic, and more.
+- **Study orchestration.** Forms, pages, games, conversations, treatment assignment, and data export out of the box.
+- **Language-model partners.** A model can hold a seat in the game, talk with participants while it plays, and have its replies judged.
 
 Get started by reading the [documentation](https://multi-user-gymnasium.readthedocs.io/).
 
 ## Installation
 
+The release on PyPI is the earlier runtime. Until the next release, install from
+the repository:
+
 ```bash
-pip install multi-user-gymnasium[server]
+git clone https://github.com/chasemcd/mug && cd mug
+uv sync --all-extras
 ```
 
 **MUG installs no simulation environment.** The environment is the study's own
@@ -47,18 +51,20 @@ run, and each example directory has a README with the command.
 MUG uses [uv](https://docs.astral.sh/uv/) for package management. From a cloned repository:
 
 ```bash
-# Create the environment and install all dependencies (server, test, docs)
+# Create the environment and install all dependencies (serve, game, llm, test, docs)
 uv sync --all-extras
 
 # The example environments are not dependencies; the tests that need one skip
 # without it. Install them to run the whole suite.
 uv pip install cogrid==0.3.2 slimevb onnxruntime
 
-# Run the unit tests
-uv run pytest tests/unit
+# Run the tests. The browser tests run as their own process
+# (they need `uv run playwright install chromium`).
+uv run pytest --ignore tests/e2e_native
+uv run pytest tests/e2e_native
 
 # Run an example
-uv run uvicorn examples.slime_volleyball.human_ai:app
+uv run python -m examples.slime_volleyball.human_ai
 ```
 
 Dependencies are locked in `uv.lock`; after changing dependencies in

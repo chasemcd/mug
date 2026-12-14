@@ -76,6 +76,8 @@ export interface BrowserManifest {
   frames_per_part?: number | undefined;
   fps: number;
   countdown_seconds: number;
+  /** Show a "Play" button when the game is ready, and start on the click. */
+  start_button?: boolean;
   action_bindings: { [key: string]: number };
   /** Chords: sequences of keys held together, each with the action it means. */
   action_chords?: readonly Chord[];
@@ -231,6 +233,26 @@ export async function preloadBrowserGame(
   };
 }
 
+// Wait until a frame is due, and then for the screen to draw. A game that steps
+// in time with the screen moves smoothly; a timer alone is not in time with it,
+// so the screen shows some frames two times and drops others.
+function screenFrame(due: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    // A hidden tab draws nothing, so a timer ends the wait there.
+    const late = setTimeout(resolve, Math.max(0, due - performance.now()) + 50);
+    const tick = (): void => {
+      // The screen is not exact: a frame that is due in 4 ms is due now.
+      if (performance.now() < due - 4) {
+        requestAnimationFrame(tick);
+        return;
+      }
+      clearTimeout(late);
+      resolve();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
 /**
  * Run one browser episode to its end and return the transitions, the boundary,
  * and the action sequence. The runtime must already be preloaded, so the canvas
@@ -283,6 +305,8 @@ export async function playBrowserEpisode(
 
   await drawFrame(0, true);
 
+  await screenFrame(performance.now());
+  let due = performance.now();
   while (frame < manifest.max_steps) {
     const action = actionFor(manifest, pressed);
     const outcome = runtime.step(action).toJs() as [unknown, unknown, boolean, boolean];
@@ -305,7 +329,10 @@ export async function playBrowserEpisode(
       break;
     }
     if (manifest.fps > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 / manifest.fps));
+      // Wait until the frame is due, not one full frame more: the work of a
+      // frame takes time too, and a full wait after it makes the game slow.
+      due = Math.max(due + 1000 / manifest.fps, performance.now());
+      await screenFrame(due);
     }
   }
 

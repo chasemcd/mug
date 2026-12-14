@@ -613,6 +613,8 @@ async def _serve_admitted(
     )
     if started is not None:
         started(session)
+    # The cookies of the browser, for a study that asks for a sign-in.
+    session.state["cookies"] = dict(websocket.cookies)
     token = websocket.query_params.get("resume_token")
     if token is not None:
         session.state["resume_token"] = token

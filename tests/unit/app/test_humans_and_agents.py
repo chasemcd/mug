@@ -27,7 +27,7 @@ from starlette.testclient import WebSocketTestSession
 from mug.agents import AgentGameSpec, AgentIds, HumanSeatSpec
 from mug.app import build_study_app
 from mug.authoring import Fallback, History, LLMAgent, Provider, Thoughts, Transcript
-from mug.content import Game, Page, Study
+from mug.content import Game, Page, Step, Study
 from mug.content.seats import Bot, Human, Model, MultiSeatGame, seat_game
 from mug.game.multiseat import MultiStepResult
 from mug.gateway import Gateway
@@ -36,7 +36,7 @@ from mug.participant import (
     _Table,  # pyright: ignore[reportPrivateUsage]
     _watched,  # pyright: ignore[reportPrivateUsage]
 )
-from mug.participant_chat import ChatSeatSpec, ChatSpec
+from mug.participant_chat import ChatSeatSpec
 from mug.providers import ModelCall, ModelCompletion, Usage
 from mug.storage import InMemoryStore, Store
 from tests.support.agents import warmed, warming
@@ -376,7 +376,7 @@ def test_the_same_study_compiles_the_same_seats_twice() -> None:
 def _study(
     seats: dict[str, Any],
     *,
-    chat: ChatSpec | None = None,
+    chat: Step | None = None,
     length: int = _EPISODE_LEN,
     fps: int = 0,
 ) -> Study:

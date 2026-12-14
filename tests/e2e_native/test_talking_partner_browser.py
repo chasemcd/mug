@@ -36,6 +36,7 @@ These modules use ASD-STE100 Simplified Technical English.
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 import urllib.request
 from typing import Any
@@ -134,6 +135,9 @@ def _ollama_holds(model: str) -> bool:
     a real model that will not keep to the reply shape, and is a model that was
     never there.
     """
+    # A live model is loaded onto the GPU, so these tests run only when asked for.
+    if os.environ.get("MUG_LIVE_MODELS") != "1":
+        return False
     if not model:
         return False
     try:

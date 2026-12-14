@@ -101,7 +101,7 @@ from mug.game.capture_parts import (
     read_progress,
     record_part,
 )
-from mug.game.env import GymEnv
+from mug.game.env import GymEnv, seed_for, seeded
 from mug.game.keys import Bindings
 from mug.game.mesh_session import (
     MeshEpisode,
@@ -157,6 +157,7 @@ from mug.kernel import (
     etag,
 )
 from mug.kernel.refs import DeploymentRevisionRef, StudyVersionRef
+from mug.login import LoginGate
 from mug.nodes import ENDED, FRAME, INPUT, SEATED, Node, RemoteSeat, SeatRelay
 from mug.observability import log_line
 from mug.participant_chat import (
@@ -238,6 +239,15 @@ def _recorder(
         "new_upload_id": lambda: gateway.new_id("upload"),
         "now": _instant,
         "activity_key": activity_key,
+    }
+
+
+def _how_recorded(session: Session, episode_id: str) -> dict[str, Any]:
+    """Return the seed of the episode, and whether its observations are kept."""
+    return {
+        "seed": seed_for(episode_id),
+        "keep_observations": _activity_key(session)
+        in _study_of(session).records_observations,
     }
 
 
@@ -349,7 +359,9 @@ def _queue(session: Session, delivery: dict[str, Any]) -> None:
         session.deliver(delivery)
         session.state["run_game"] = True
         return
-    if kind == "chat":
+    if kind in ("chat", "workspace"):
+        # A workspace is a conversation with shared work beside it, so the same
+        # mount owns the socket; the screen is asked for by its own kind.
         # A conversation owns the socket the way a game does, so it is routed on the
         # same activity key. What is different is that it says what it is: the study
         # wrote a conversation, the record says "chat", and the screen that renders it
@@ -1416,8 +1428,12 @@ def build_establish(
     deployment: DeploymentRevisionRef | None = None,
     study_version: StudyVersionRef | None = None,
     assets: Mapping[str, Any] | None = None,
+    login: LoginGate | None = None,
 ) -> Establish:
     """Build the establish hook that resumes or opens the flow before handshake.
+
+    With ``login``, only a signed-in person enters, and one account has one flow:
+    a person who signs in again continues the flow that the account has.
 
     On a reconnection that presents a ``resume_token``, it verifies the token
     under ``signing_key`` and, when the signature matches and the window holds,
@@ -1499,6 +1515,21 @@ def build_establish(
             session.state["mint_browser_game"] = _build_mint_browser_game(
                 gateway, browser
             )
+        who = None
+        if login is not None:
+            who = login.signed_in(session.state.get("cookies", {}))
+            if who is None:
+                raise SessionRejected(
+                    "auth.unauthenticated",
+                    "authentication",
+                    "sign in to take this study",
+                )
+            # The account says which flow to continue, and the browser does not:
+            # on a shared computer the browser can hold the flow of another person.
+            session.state.pop("resume_token", None)
+            theirs = login.flow_of(who[0])
+            if theirs is not None:
+                session.state["resume_token"] = _return_token(signing_key, theirs)
         token = session.state.get("resume_token")
         if isinstance(token, str):
             resumed_id, status = _resume_flow_id(signing_key, token)
@@ -1529,6 +1560,8 @@ def build_establish(
             )
         if flow_id is None:
             return extra
+        if login is not None and who is not None:
+            await login.link(who[0], who[1], flow_id)
         return {**extra, "resume_token": _return_token(signing_key, flow_id)}
 
     return establish
@@ -2215,6 +2248,7 @@ def build_on_game(
             store=store,
             anchors=await _stage_anchor_tape(gateway, store, summary, tape),
             **_recorder(gateway, store, _activity_key(session)),
+            **_how_recorded(session, episode_id),
         )
         return context.stream_id
 
@@ -2230,8 +2264,8 @@ def build_on_game(
         # the environment's own initial state rather than from wherever the last one
         # stopped. The interaction is the same across rounds, because the
         # participant is in one sitting at one activity.
-        env = GymEnv(spec.make_env)
         episode_id = gateway.new_id("episode")
+        env = GymEnv(spec.make_env, seed=seed_for(episode_id))
         inputs = InputState(
             spec.action_bindings,
             spec.default_action,
@@ -3248,7 +3282,7 @@ async def _play_server(
 
     server = ServerSeatSession(
         seats=seats,
-        env=spec.make_env(),
+        env=seeded(spec.make_env(), episode_id),
         channel_key=spec.channel_key,
         interaction_id=interaction_id,
         episode_id=episode_id,
@@ -3288,6 +3322,7 @@ async def _capture_server_episode(
         context=context,
         store=store,
         **_recorder(gateway, store, _activity_key(session)),
+        **_how_recorded(session, episode_id),
     )
     return context.stream_id
 
@@ -4549,6 +4584,7 @@ async def _capture_multiseat(
         store=store,
         anchors=await _stage_anchor_tape(gateway, store, episode, tape),
         **_recorder(gateway, store, _activity_key(session)),
+        **_how_recorded(session, episode_id),
     )
     return context.stream_id
 

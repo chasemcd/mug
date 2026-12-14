@@ -10,7 +10,7 @@ Run a model, then run the study::
     ollama serve
     ollama pull llama3.2
 
-    uv run uvicorn examples.preference_chat.ollama:app
+    uv run python -m examples.preference_chat.ollama
 
 `MUG_OLLAMA_URL` points at a runner somewhere other than
 ``http://localhost:11434``. `MUG_OLLAMA_MODEL` picks a different model; whatever
@@ -27,10 +27,8 @@ import os
 
 from examples.preference_chat.agent import Counsellor
 from examples.preference_chat.study import preference_chat_study
+from mug import Provider, Study
 from mug.agents.adapters import adapter_for
-from mug.app import build_app_from_env
-from mug.authoring import Provider
-from mug.content import Study
 
 # Where the runner is, and which model it should use. Both have working defaults,
 # so a reader who has run `ollama pull llama3.2` needs to set nothing.
@@ -63,9 +61,5 @@ def local_study() -> Study:
     )
 
 
-def build() -> object:
-    """Build the application that runs this study."""
-    return build_app_from_env(study=local_study())
-
-
-app = build()
+if __name__ == "__main__":
+    local_study().run()

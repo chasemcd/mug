@@ -21,11 +21,11 @@ They are the **same study**. Only the model it runs on differs.
 # Local: no key, no per-token cost, no participant text leaving the machine.
 ollama serve
 ollama pull llama3.2
-uv run uvicorn examples.preference_chat.ollama:app
+uv run python -m examples.preference_chat.ollama
 
 # Hosted.
 export ANTHROPIC_API_KEY=sk-ant-...
-uv run uvicorn examples.preference_chat.anthropic:app
+uv run python -m examples.preference_chat.anthropic
 ```
 
 `MUG_OLLAMA_URL` and `MUG_OLLAMA_MODEL` point the local study elsewhere;

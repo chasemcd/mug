@@ -38,10 +38,10 @@ from examples.mountain_car.native_env import mountain_car_spec
 from mug.agents import AgentIds
 from mug.app import build_study_app
 from mug.authoring import Fallback, History, LLMAgent, Provider, Thoughts, Transcript
-from mug.content import Game, Page, Study
+from mug.content import Game, Page, Step, Study
 from mug.conversation.anchors import read_anchors
 from mug.gateway import Gateway
-from mug.participant_chat import ChatSeatSpec, ChatSpec
+from mug.participant_chat import ChatSeatSpec
 from mug.providers import ModelCall, ModelCompletion, Usage
 from mug.runtime import read_ledger
 from mug.storage import InMemoryStore, Store
@@ -117,7 +117,7 @@ def _seat(adapter: Any = _adapter) -> ChatSeatSpec:
     )
 
 
-def _chat(seat: ChatSeatSpec | None = None, **overrides: Any) -> ChatSpec:
+def _chat(seat: ChatSeatSpec | None = None, **overrides: Any) -> Step:
     fields: dict[str, Any] = {"seat": seat or _seat(), "channel_key": "talk"}
     fields.update(overrides)
     return written_chat(**fields)

@@ -117,6 +117,7 @@ _ACTIVITY_CAPABILITY = {
     "content": "mug.activity.content.v1",
     "game": "mug.activity.game.v1",
     "chat": "mug.activity.chat.v1",
+    "workspace": "mug.activity.workspace.v1",
     "comparison": "mug.activity.comparison.v1",
 }
 

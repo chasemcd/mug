@@ -1,5 +1,10 @@
 """Every test the legacy end-to-end suite ran, and what covers it now.
 
+**The legacy suite was removed on 2026-12-12** with the runtime it tested (git
+history holds both). This map was the gate for that removal and is now the record of
+it: the checks that compared it against ``tests/e2e`` are gone with the directory,
+and the checks that every replacement still exists remain.
+
 ``tests/e2e`` is the suite the legacy platform was trusted on: two real browsers, a
 real Flask server, injected latency and packet loss, twelve concurrent
 participants, and an offline comparison of the two players' exported data. The
@@ -25,7 +30,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-LEGACY = REPO / "tests" / "e2e"
 
 
 @dataclass(frozen=True)
@@ -267,16 +271,4 @@ COVERAGE: tuple[Covered, ...] = (
 )
 
 
-def legacy_tests() -> set[str]:
-    """Return every test the legacy end-to-end suite defines, as module::name."""
-    found: set[str] = set()
-    for path in sorted(LEGACY.glob("test_*.py")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            for start in ("def test_", "async def test_"):
-                if line.startswith(start):
-                    name = line[len(start) - 5 :].split("(")[0]
-                    found.add(f"{path.name}::{name}")
-    return found
-
-
-__all__ = ["COVERAGE", "LEGACY", "REPO", "Covered", "legacy_tests"]
+__all__ = ["COVERAGE", "REPO", "Covered"]

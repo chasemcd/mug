@@ -43,7 +43,7 @@ from mug.agents import (
     HumanSeatSpec,
     build_agent_episode,
 )
-from mug.agents.game import _waits_for
+from mug.agents.game import _waits_for  # pyright: ignore[reportPrivateUsage]
 from mug.authoring import Fallback, History, LLMAgent, Provider, Thoughts, Transcript
 from mug.diagnostics import RecordingDiagnostics
 from mug.game.multiseat import MultiStepResult
@@ -243,7 +243,7 @@ def _run(spec: AgentGameSpec, *, diagnostics: Any = None) -> tuple[Any, _Corrido
         diagnostics=diagnostics,
     )
     result = asyncio.run(episode.run())
-    return result, cast("_Corridor", episode._env)
+    return result, cast("_Corridor", episode._env)  # pyright: ignore[reportPrivateUsage]
 
 
 class _Factory:
@@ -965,7 +965,7 @@ def test_a_message_interrupts_a_seat_that_is_doing_something_without_stopping_it
         episode_id=gateway.new_id("episode"),
         diagnostics=watch,
     )
-    corridor = cast("_Corridor", episode._env)
+    corridor = cast("_Corridor", episode._env)  # pyright: ignore[reportPrivateUsage]
 
     async def play() -> None:
         running = asyncio.ensure_future(episode.run())
@@ -1045,7 +1045,7 @@ def test_a_message_during_a_call_queues_one_that_reads_it_right_after() -> None:
         episode_id=gateway.new_id("episode"),
         diagnostics=watch,
     )
-    corridor = cast("_Corridor", episode._env)
+    corridor = cast("_Corridor", episode._env)  # pyright: ignore[reportPrivateUsage]
 
     async def play() -> None:
         running = asyncio.ensure_future(episode.run())
@@ -1161,7 +1161,7 @@ def test_two_seats_of_one_agent_are_not_re_asked_on_the_same_frame() -> None:
             chat: Transcript,
             thoughts: Thoughts,
         ) -> str:
-            return f"frame {cast('_Corridor', env)._t}"
+            return f"frame {cast('_Corridor', env)._t}"  # pyright: ignore[reportPrivateUsage]
 
     first, second = _Answers("STAND_BY"), _Answers("STAND_BY")
     spec = _spec(_Standing(), first)

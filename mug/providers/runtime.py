@@ -34,7 +34,7 @@ without calling the model again.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal, cast
@@ -47,6 +47,7 @@ from mug.kernel import (
     UtcInstant,
     compute_digest,
 )
+from mug.providers.examples import keep_example
 from mug.providers.tape import OutputTape
 from mug.providers.types import (
     AgentVersion,
@@ -160,8 +161,13 @@ class ModelProvider:
         new_generation_id: Callable[[], str],
         output_tape: OutputTape | None = None,
         diagnostics: Diagnostics | None = None,
+        about: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self._store = store
+        # Where the calls of this provider come from (the activity, the seat, the
+        # moment). It is read at each call and kept with the prompt and the
+        # answer, so the data export can make training examples.
+        self._about = about
         self._adapter = adapter
         self._now = now
         self._new_generation_id = new_generation_id
@@ -186,6 +192,7 @@ class ModelProvider:
         resolve_secret: SecretResolver | None = None,
         secret_name: str | None = None,
         purpose: str = "decision",
+        about: Mapping[str, Any] | None = None,
     ) -> ModelCallResult:
         """Run one model call, record the request and its outcome, and return both.
 
@@ -269,6 +276,27 @@ class ModelProvider:
         self._note_completion(
             modelcall_id, agent_version, completion, started, purpose
         )
+        if (
+            completion.outcome == "completed"
+            and completion.output is not None
+            and purpose != "warm-up"
+        ):
+            # The exact prompt and the exact answer, kept for every call. A
+            # warm-up asks nothing of the study, so it is not an example.
+            await keep_example(
+                self._store,
+                modelcall_id,
+                payload=payload,
+                output=completion.output,
+                about={
+                    "source": "model",
+                    "purpose": purpose,
+                    "agent": agent_version.agent_key,
+                    "model": completion.resolved_model or agent_version.model_selector,
+                    **(self._about() if self._about is not None else {}),
+                    **(about or {}),
+                },
+            )
         return await self._record(
             modelcall_id=modelcall_id,
             request=request,

@@ -36,6 +36,7 @@ from typing import Any, cast
 from mug.game import browser_mesh_driver, mesh, wire
 from mug.game.browser_mesh_driver import CAPTURE_SCHEMA, CAPTURE_VERSION
 from mug.game.determinism import state_hash, state_hash_chain, state_hash_source
+from mug.game.environments import with_dependencies_pinned
 from mug.game.keys import Bindings, chords, single_keys
 from mug.game.p2p_capture import VerifiedCapture
 from mug.game.runtime import EpisodeSummary
@@ -272,7 +273,7 @@ def browser_mesh_manifest(spec: BrowserMeshSpec) -> dict[str, Any]:
         "mode": "peer",
         "channel_key": spec.channel_key,
         "source_bundle": spec.source_bundle,
-        "requires": list(spec.requires),
+        "requires": list(with_dependencies_pinned(spec.requires)),
         "action_bindings": single_keys(spec.action_bindings),
         "action_chords": chords(spec.action_bindings),
         "default_action": spec.default_action,

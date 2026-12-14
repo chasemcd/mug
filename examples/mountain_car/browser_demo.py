@@ -1,23 +1,18 @@
-"""Run the browser (Pyodide) single-participant demo with MountainCar.
+"""MountainCar, played in the browser of the participant.
 
-This is the study entrypoint for the browser execution mode: the environment
-runs in the participant browser through Pyodide, and the client reports its run
-under browser authority. It supplies the MountainCar ``BrowserGameSpec`` to the
-platform application. The platform stays generic -- the environment lives here.
+This is the study of ``examples.mountain_car.study`` with one word changed:
+the game is written with ``runs="browser"``. The server does not step the
+environment. The browser of the participant runs it (through Pyodide) and
+reports the run, and the server checks the run afterwards.
 
-Run with::
+Run it from the top folder of the repository::
 
-    uvicorn examples.mountain_car.browser_demo:app
+    uv run python -m examples.mountain_car.browser_demo
 """
 
 from __future__ import annotations
 
-from examples.mountain_car.browser_env import mountain_car_browser_spec
 from examples.mountain_car.study import mountain_car_study
-from mug.app import build_app_from_env
 
-# Set ``MUG_PG_DSN`` to run on Postgres (visits persist across restarts); unset,
-# it runs on the in-memory store.
-app = build_app_from_env(
-    study=mountain_car_study(), browser_game=mountain_car_browser_spec()
-)
+if __name__ == "__main__":
+    mountain_car_study(runs="browser").run()

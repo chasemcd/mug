@@ -1,14 +1,15 @@
 /* The participant interface.
  *
- * The identity:
- *   THE NOTCH -- every surface that holds something somebody said or made has
- *   one square corner where the others are round. A bubble, a card, a badge,
- *   and the mark in the head are the same shape at four sizes.
- *   TWO FACES -- a reading serif for everything a person said, wrote, or is
- *   asked; a plain grotesk for everything the screen says about itself.
- *   ONE BLUE AND ONE AMBER -- blue is what you can do and what you chose; amber
- *   is what is live now. Nothing else takes a colour, and neither side of a
- *   comparison ever does.
+ * The look:
+ *   ONE CARD -- each screen is one white card on a pale page. The words are at
+ *   the top of the card, the thing you act on is in a grey panel below them, and
+ *   the button is last. A second panel appears only when two things are used at
+ *   the same time (a game with a conversation beside it).
+ *   ONE FACE -- Atkinson Hyperlegible, a typeface made to be easy to read.
+ *   ONE GREEN AND ONE AMBER -- green is what you can do and what you chose; amber
+ *   is what is live now. Neither side of a comparison ever takes a colour.
+ *   NO PROGRESS BAR -- a study is not always a line, so the screen does not say
+ *   how many steps there are.
  *
  * The rules it keeps:
  *   The screen never says whether the other party is a person or a model. Only
@@ -16,43 +17,60 @@
  *   Two things a participant compares are one grid with one track rule, they
  *   stretch together, and the chosen fill is drawn only after a choice.
  *   No scale is preset, so the study never records a judgement nobody gave.
- *   Nothing fills under the pointer that was not already filled.
  *
  * These documents use ASD-STE100 Simplified Technical English.
  */
 
+/* The typeface is served from this folder (SIL Open Font License), so a
+ * participant's browser asks no other site for it. */
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-400.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible";
+  font-weight: 700;
+  font-display: swap;
+  src: url("fonts/atkinson-hyperlegible-700.woff2") format("woff2");
+}
+
 /* -- tokens ------------------------------------------------------------- */
 
+/* The names --blue and --serif are older than the colours and the face they hold
+ * now. They are kept because every rule below reads them. */
 :root {
-  --paper: #f5f2eb;
+  --paper: #f1f4f3;
   --surface: #ffffff;
-  --sunk: #efebe1;
-  --you: #e4edf2;
-  --you-line: #bcd2de;
+  --sunk: #f1f4f3;
+  --you: #e0f2ef;
+  --you-line: #c6e3de;
 
-  --ink: #1a1815;
-  --ink-quiet: #67625a;
-  --ink-faint: #948e84;
+  --ink: #16202a;
+  --ink-quiet: #5a6875;
+  --ink-faint: #6f7c88;
 
-  --line: #e1dbcf;
-  --line-strong: #c9c1b1;
+  --line: #d9e0e6;
+  --line-strong: #c3ccd4;
 
-  --blue: #17475c;
-  --blue-hover: #103446;
-  --blue-soft: #e4edf2;
+  --blue: #0f766e;
+  --blue-hover: #0b5d56;
+  --blue-soft: #e0f2ef;
   --blue-ink: #ffffff;
 
-  --amber: #a85f16;
-  --amber-soft: #fbf0e3;
+  --amber: #a15c00;
+  --amber-soft: #fdf1df;
 
-  --good: #3f7a52;
+  --good: #1f9d62;
 
-  --serif: "Bitstream Charter", Charter, Georgia, "Noto Serif", serif;
-  --sans: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
+  --sans: "Atkinson Hyperlegible", Verdana, "DejaVu Sans", sans-serif;
+  --serif: var(--sans);
 
-  --r: 12px;
-  --r-sm: 7px;
-  --notch: 3px;
+  --r: 14px;
+  --r-sm: 10px;
+  --notch: 4px;
   --thread: 44rem;
 }
 
@@ -109,12 +127,11 @@ h3 {
   display: flex;
   align-items: center;
   gap: 1.1rem;
-  padding: 0.7rem 1.5rem;
+  padding: 0.9rem 1.5rem;
   background: var(--surface);
-  border-bottom: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line);
 }
 
-/* The mark is the notch: a square with one corner cut back. */
 .brand {
   display: flex;
   align-items: center;
@@ -122,29 +139,24 @@ h3 {
 }
 
 .brand__mark {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  border-top-left-radius: var(--notch);
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
   background: var(--blue);
 }
 
 .brand__name {
-  font-family: var(--serif);
-  font-size: 1rem;
+  font-size: 0.95rem;
   font-weight: 700;
-  letter-spacing: 0.02em;
 }
 
 .head__rule {
-  width: 1px;
-  height: 20px;
-  background: var(--line);
+  display: none;
 }
 
 .head__study {
-  font-family: var(--serif);
-  font-size: 1rem;
+  font-size: 0.9rem;
+  color: var(--ink-quiet);
 }
 
 .head__spacer {
@@ -229,7 +241,6 @@ h3 {
   width: 17px;
   height: 17px;
   border-radius: 5px;
-  border-top-left-radius: var(--notch);
   background: var(--blue);
   color: var(--blue-ink);
   font-size: 0.625rem;
@@ -245,13 +256,11 @@ h3 {
 
 .btn {
   font-family: var(--sans);
-  font-size: 0.875rem;
-  font-weight: 600;
+  font-size: 0.95rem;
+  font-weight: 700;
   line-height: 1.4;
-  padding: 0.64rem 1.15rem;
-  /* The same corner as a choice, so a thing you press has one shape whether it
-   * is a row or a button. */
-  border-radius: 10px;
+  padding: 0.7rem 1.6rem;
+  border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--ink);
@@ -290,8 +299,8 @@ h3 {
 }
 
 .btn--primary:active:not(:disabled) {
-  background: #0c2a39;
-  border-color: #0c2a39;
+  background: #094a44;
+  border-color: #094a44;
 }
 
 .btn:active:not(:disabled):not(.btn--primary) {
@@ -311,7 +320,7 @@ h3 {
 
 .btn--small {
   font-size: 0.8125rem;
-  padding: 0.38rem 0.72rem;
+  padding: 0.38rem 0.9rem;
 }
 
 .btn--wide {
@@ -319,7 +328,7 @@ h3 {
 }
 
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -512,7 +521,6 @@ h3 {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--r);
-  border-top-left-radius: var(--notch);
   padding: 0.5rem 0.5rem 0.45rem 0.9rem;
 }
 
@@ -579,16 +587,20 @@ h3 {
   max-width: min(58rem, 100%);
   margin: 0 auto 1.75rem;
   background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r);
-  border-top-left-radius: var(--notch);
+  border: 1px solid var(--line);
+  border-radius: 20px;
   overflow: hidden;
 }
 
-.panel__head {
-  padding: 1rem 1.25rem;
+/* Inside a card, the panel is the grey place where you act. */
+.sheet > .panel {
   background: var(--sunk);
-  border-bottom: 1px solid var(--line);
+  border: 0;
+  border-radius: var(--r);
+}
+
+.panel__head {
+  padding: 1rem 1.25rem 0.25rem;
 }
 
 .panel__ask {
@@ -715,7 +727,6 @@ h3 {
   width: 26px;
   height: 26px;
   border-radius: 8px;
-  border-top-left-radius: var(--notch);
   background: var(--sunk);
   border: 1px solid var(--line-strong);
   font-family: var(--serif);
@@ -1092,7 +1103,6 @@ h3 {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--r);
-  border-top-left-radius: var(--notch);
   overflow: hidden;
 }
 
@@ -1226,9 +1236,27 @@ h3 {
 /* -- reading and answering ---------------------------------------------- */
 
 .sheet {
-  max-width: 44rem;
-  margin: 0 auto;
-  padding: 2.25rem 1.5rem 3.5rem;
+  width: calc(100% - 2rem);
+  max-width: 720px;
+  margin: 2rem auto 3rem;
+  padding: 3rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+
+.sheet > .panel {
+  margin-bottom: 0;
+}
+
+@media (max-width: 40rem) {
+  .sheet {
+    width: 100%;
+    margin: 0;
+    padding: 1.5rem 1rem 2.5rem;
+    border-width: 0 0 1px;
+    border-radius: 0;
+  }
 }
 
 /* The screen a game owns. The reading column is what prose wants and not what a
@@ -1236,14 +1264,22 @@ h3 {
  * the screen rather than a column of text. What is written beside it keeps its
  * own reading width. */
 .sheet--game {
-  max-width: none;
-  padding-bottom: 1.5rem;
+  width: fit-content;
+  max-width: calc(100% - 2rem);
+  padding: 2rem 2.5rem;
 }
 
 .prose {
-  font-family: var(--serif);
   font-size: 17px;
-  line-height: 1.62;
+  line-height: 1.6;
+}
+
+.prose h1 {
+  font-size: 2.1rem;
+  line-height: 1.15;
+  font-weight: 700;
+  margin: 0 0 1rem;
+  text-wrap: balance;
 }
 
 .prose h2 {
@@ -1282,9 +1318,9 @@ kbd {
   min-width: 2rem;
   padding: 0.28rem 0.5rem;
   text-align: center;
-  border: 1px solid var(--line-strong);
-  border-bottom-width: 2px;
-  border-radius: var(--r-sm);
+  border: 1.5px solid var(--ink);
+  border-bottom-width: 3px;
+  border-radius: 6px;
   background: var(--surface);
 }
 
@@ -1293,10 +1329,11 @@ kbd {
  * this the browser draws a box round the options and the legend cuts through
  * it. ``min-width: 0`` stops a fieldset refusing to shrink inside a grid. */
 .field {
-  padding: 1.1rem 1.25rem;
+  padding: 0.95rem 1.1rem;
   border: 0;
-  border-bottom: 1px solid var(--line);
-  margin: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  margin: 0.6rem;
   min-width: 0;
 }
 
@@ -1312,14 +1349,11 @@ kbd {
   clear: both;
 }
 
-.field:last-of-type {
-  border-bottom: 0;
-}
 
 .field__label {
   display: block;
-  font-family: var(--serif);
   font-size: 1.0625rem;
+  font-weight: 700;
   margin-bottom: 0.6rem;
   padding: 0;
 }
@@ -1454,6 +1488,10 @@ kbd {
   margin-top: 1.5rem;
 }
 
+.panel > .actions {
+  margin: 0.9rem 0.8rem 0.9rem;
+}
+
 .done {
   text-align: center;
   padding-top: 3rem;
@@ -1469,7 +1507,6 @@ kbd {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
-  border-top-left-radius: var(--notch);
   user-select: all;
 }
 
@@ -1644,4 +1681,117 @@ kbd {
 .debug__gap {
   padding: 0.3rem 0;
   color: #e08a7a;
+}
+
+/* --- the workspace ---------------------------------------------------------
+ * One shared document, and the conversation beside it. */
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+
+.workdoc,
+.worktalk {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workdoc {
+  padding: 1.25rem 1.5rem 0.6rem;
+  border-right: 1px solid var(--line);
+  gap: 0.6rem;
+}
+
+.workdoc__name {
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-quiet);
+}
+
+.workdoc textarea {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  padding: 0.9rem 1rem;
+}
+
+.workdoc textarea:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+@media (max-width: 760px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .workdoc {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+/* The sign-out button of a study that asks for a sign-in: small and quiet. */
+.game-loading {
+  border-radius: var(--r-sm);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  background: var(--surface, #fff);
+  color: var(--ink, #101010);
+  text-align: center;
+  padding: 1rem;
+}
+
+.game-loading__wheel {
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 3px solid var(--ink-faint, #948e84);
+  border-top-color: var(--ink, #1a1815);
+  border-radius: 50%;
+  animation: game-loading-turn 0.9s linear infinite;
+}
+
+@keyframes game-loading-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-loading__wheel {
+    animation-duration: 4s;
+  }
+}
+
+.sign-out {
+  margin: 0 0 0 0.75rem;
+}
+.sign-out button {
+  border: 0;
+  background: none;
+  padding: 0.25rem 0.5rem;
+  font: 0.8rem var(--sans);
+  color: var(--ink-quiet);
+  cursor: pointer;
+}
+.sign-out button:hover,
+.sign-out button:focus-visible {
+  text-decoration: underline;
 }

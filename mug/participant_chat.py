@@ -68,7 +68,8 @@ from mug.agents.runtime import AgentIds, compile_agent
 from mug.authoring import Elicit, History, LLMAgent, Message, Thoughts, Transcript
 from mug.content.seats import Model, agent_ids_for
 from mug.conversation import ChatMessage, TurnPolicy
-from mug.conversation.room import ChatRoom, RoomChannel, RoomMember
+from mug.conversation.room import MAX_REMEMBERED, ChatRoom, RoomChannel, RoomMember
+from mug.conversation.tools import MAX_CALLS, call_in, run_tool, tools_text
 from mug.conversation.transcript import (
     TranscriptState,
     history,
@@ -80,14 +81,18 @@ from mug.conversation.transcript import (
     transcript_id_for,
     with_candidates,
     with_discarded,
+    with_example,
     with_message,
+    with_tool_use,
     with_turn_begun,
     with_turn_ended,
+    with_work,
 )
+from mug.conversation.workspace import SharedWork
 from mug.diagnostics import Diagnostics
 from mug.gateway import Gateway
 from mug.interactions.types import ConnectionLease
-from mug.kernel import DataHandlingRef, PrincipalRef, VersionStamp
+from mug.kernel import DataHandlingRef, PrincipalRef, VersionStamp, compute_digest
 from mug.participant_elicit import (
     Candidate,
     Elicitation,
@@ -98,6 +103,7 @@ from mug.participant_elicit import (
 )
 from mug.providers import ModelProvider
 from mug.providers.durable_tape import ArtifactOutputTape
+from mug.providers.examples import keep_example
 from mug.providers.runtime import (
     NewContext,
     Output,
@@ -107,6 +113,7 @@ from mug.providers.runtime import (
 )
 from mug.realtime import FrameChannel, Session
 from mug.storage import ArtifactStore, Store, stage_artifact
+from mug.tools import ToolBroker, ToolExecution, ToolInvocation, ToolVersion
 
 # Mint one runtime-occurrence id of the named kind (the gateway, injected).
 NewId = Callable[[str], str]
@@ -116,6 +123,9 @@ DeriveId = Callable[[str, str], str]
 # conversation that owns the socket reads it; one that shares it with a game reads
 # the channel the frame router fills.
 ReadFrame = Callable[[], Awaitable[dict[str, Any] | None]]
+# Run one tool for a seat (the seat, the tool name, the arguments) and return
+# the result as text.
+UseTool = Callable[["ChatSeatSpec", str, dict[str, Any]], Awaitable[str]]
 # Turn the recent messages into the model payload. A study overrides this to render
 # its own prompt shape; the default renders the transcript.
 ComposeChat = Callable[[list[ChatMessage]], Payload]
@@ -137,6 +147,16 @@ _DEFAULT_CHANNEL = "chat"
 # theirs, so the bound is well above one answer; a connection that reaches it has
 # stopped choosing, and the thread goes on with the reply shown first.
 _MAX_ELICIT_FRAMES = 64
+
+
+def _no_tools() -> dict[str, Callable[..., Any]]:
+    """Return an empty, typed map of tools."""
+    return {}
+
+
+def _no_versions() -> dict[str, ToolVersion]:
+    """Return an empty, typed map of tool versions."""
+    return {}
 
 
 @dataclass(frozen=True)
@@ -167,6 +187,9 @@ class ChatSeatSpec:
     policy: TurnPolicy | None = None
     mention_token: str | None = None
     greeting: str | None = None
+    # The author's tools by name, and the recorded version of each.
+    tools: Mapping[str, Callable[..., Any]] = field(default_factory=_no_tools)
+    tool_versions: Mapping[str, ToolVersion] = field(default_factory=_no_versions)
 
 
 @dataclass(frozen=True)
@@ -266,6 +289,10 @@ class ChatSpec:
     compose: ComposeChat | None = None
     render_reply: RenderReply | None = None
     normalize: Callable[[Output], Output] | None = None
+    # What the participant and the models work on beside the talk, as the author
+    # wrote it (``mug.conversation.workspace``). ``begin()`` gives the work of
+    # one participant. None means this is a conversation and nothing more.
+    work: Any = None
     elicit_preference: Elicit | None = None
     speaker: Model | None = None
     speakers: tuple[Model, ...] = field(default_factory=_no_speakers)
@@ -365,6 +392,11 @@ def _default_render_reply(output: Output) -> str:
     return "" if output is None else json.dumps(output, sort_keys=True)
 
 
+def _no_notes() -> dict[str, list[str]]:
+    """Return an empty, typed map of tool notes."""
+    return {}
+
+
 def _no_streams() -> list[str]:
     """Return an empty, typed stream list for a run's default."""
     return []
@@ -399,6 +431,10 @@ class _ChatRun:
     # launch-gated. An ungated demo has none and the elicitation derives a
     # visit-scoped stand-in instead.
     enrollment_id: str | None = None
+    # What is worked on beside the talk, when the activity is a workspace.
+    work: SharedWork | None = None
+    # For each model seat: its tool calls and results in the turn in progress.
+    notes: dict[str, list[str]] = field(default_factory=_no_notes)
     state: TranscriptState | None = None
     # The store's own revision of the transcript, or None when nothing is committed
     # yet. Every commit names the revision it read, so two connections writing the
@@ -448,7 +484,11 @@ def _transcript(room: ChatRoom, model_actors: frozenset[str]) -> ComposeChat:
 
 
 def _default_compose(
-    room: ChatRoom, model_actors: frozenset[str], seat: ChatSeatSpec
+    room: ChatRoom,
+    model_actors: frozenset[str],
+    seat: ChatSeatSpec,
+    work: Callable[[], Any] | None = None,
+    notes: list[str] | None = None,
 ) -> ComposeChat:
     """Build one seat's prompt composer from the agent the author wrote.
 
@@ -463,6 +503,12 @@ def _default_compose(
     ``history`` is empty; ``chat`` is the conversation so far, which is what a
     conversational agent reads. An agent that writes no prompt gets the labelled
     transcript, so a study whose model needs no instructions still talks.
+
+    In a workspace, ``env`` is what ``work`` returns: the shared work as this
+    seat reads it. For a document that is ``env.text`` and ``env.event``.
+
+    A seat with tools is the one exception to "exactly this string": MUG adds
+    the list of tools, and the results of the tool calls of this turn, to the end.
     """
     plain = _transcript(room, model_actors)
     agent = seat.agent
@@ -478,15 +524,54 @@ def _default_compose(
             ]
         )
         try:
-            prompt = agent.get_prompt(None, seat.actor_id, History(), said, Thoughts())
+            prompt = agent.get_prompt(
+                None if work is None else work(),
+                seat.actor_id,
+                History(),
+                said,
+                Thoughts(),
+            )
         except NotImplementedError:
             return plain(recent)
+        if seat.tools:
+            prompt += "\n\n" + tools_text(seat.tools.values())
+            if notes:
+                done = "\n".join(notes)
+                prompt += f"\n\nYour tool calls in this turn:\n{done}"
         payload: dict[str, Any] = {"messages": [{"role": "user", "content": prompt}]}
         if agent.temperature is not None:
             payload["temperature"] = agent.temperature
         return payload
 
     return compose
+
+
+def _about(
+    spec: ChatSpec,
+    room: ChatRoom,
+    actor_id: str,
+    work: SharedWork | None,
+    visit_id: str | None,
+) -> Callable[[], dict[str, Any]]:
+    """Return what says where a training example of this seat comes from.
+
+    It is read at each model call, because the last event and the number of
+    messages change during the activity.
+    """
+
+    def about() -> dict[str, Any]:
+        return {
+            "kind": "chat" if work is None else work.kind,
+            "conversation": spec.channel_key,
+            "interaction_id": room.interaction_id,
+            "visit_id": visit_id,
+            "seat": actor_id,
+            "event": "message",
+            "messages_seen": len(room.context_for(actor_id, limit=MAX_REMEMBERED)),
+            **({} if work is None else work.about()),
+        }
+
+    return about
 
 
 def _build_agents(
@@ -497,6 +582,9 @@ def _build_agents(
     new_id: NewId,
     now: Callable[[], datetime],
     diagnostics: Diagnostics | None = None,
+    work: SharedWork | None = None,
+    notes: dict[str, list[str]] | None = None,
+    visit_id: str | None = None,
 ) -> dict[str, ChatAgent]:
     """Compose one agent per model seat, each on the channel it speaks in."""
     model_actors = frozenset(seat.actor_id for seat in spec.model_seats)
@@ -505,13 +593,20 @@ def _build_agents(
         # Each seat composes with its own agent's prompt, because two models in one
         # room are two different things to say. A study that wrote its own composer
         # keeps it, and it is then the same composer for every seat.
-        compose = spec.compose or _default_compose(room, model_actors, seat)
+        compose = spec.compose or _default_compose(
+            room,
+            model_actors,
+            seat,
+            None if work is None else work.for_model,
+            None if notes is None else notes.setdefault(seat.actor_id, []),
+        )
         provider = ModelProvider(
             store=store,
             adapter=seat.adapter,
             now=now,
             new_generation_id=lambda: new_id("generation"),
             diagnostics=diagnostics,
+            about=_about(spec, room, seat.actor_id, work, visit_id),
         )
         agents[seat.actor_id] = ChatAgent(
             agent_version=compile_agent(seat.agent, ids=seat.ids),
@@ -767,18 +862,48 @@ async def _compose_seat(
     turn: ChatTurn,
     new_context: NewContext,
     prompt_text: str,
+    use_tool: UseTool | None = None,
+    new_id: NewId | None = None,
 ) -> PendingReply | None:
-    """Run one seat's model call over what that seat has actually seen."""
+    """Run one seat's model call over what that seat has actually seen.
+
+    A seat with tools can answer with a tool call. The tool then runs, and the
+    seat is asked again with the result, at most ``MAX_CALLS`` times.
+    """
     agent = run.agents[seat.actor_id]
     agent.begin_turn()
     token = spec.mention_for(seat)
     mentioned = True if token is None else token.lower() in prompt_text.lower()
-    return await agent.compose_turn(
-        turn=turn,
-        recent=run.room.context_for(seat.actor_id, limit=spec.context_messages),
-        new_context=new_context,
-        mentioned=mentioned,
-    )
+    notes = run.notes.setdefault(seat.actor_id, [])
+    notes.clear()
+    render = spec.render_reply or _default_render_reply
+    for calls in range(MAX_CALLS + 1):
+        composed = await agent.compose_turn(
+            turn=turn,
+            recent=run.room.context_for(seat.actor_id, limit=spec.context_messages),
+            new_context=new_context,
+            mentioned=mentioned,
+        )
+        asked = (
+            call_in(render(composed.output))
+            if composed is not None and seat.tools
+            else None
+        )
+        if asked is None:
+            return composed
+        if use_tool is None or new_id is None or calls == MAX_CALLS:
+            break
+        name, args = asked
+        result = await use_tool(seat, name, args)
+        notes.append(f"{name}({json.dumps(args, default=str)}) -> {result}")
+        # Each model call is a record of its own, so the next call has new ids.
+        turn = replace(
+            turn,
+            snapshot_id=new_id("message"),
+            modelcall_id=new_id("modelcall"),
+        )
+    # The seat used all its calls and gave no reply for its partner.
+    return None
 
 
 async def _take_turns(
@@ -790,6 +915,7 @@ async def _take_turns(
     channel_key: str,
     prompt_text: str,
     caused_by: str | None = None,
+    use_tool: UseTool | None = None,
 ) -> _Answered:
     """Give every activated seat one turn, and publish the replies in seat order.
 
@@ -815,6 +941,8 @@ async def _take_turns(
                 turn=turn,
                 new_context=new_context,
                 prompt_text=prompt_text,
+                use_tool=use_tool,
+                new_id=new_id,
             )
             for seat, turn in zip(seats, turns, strict=True)
         )
@@ -824,10 +952,18 @@ async def _take_turns(
     for seat, turn, composed in zip(seats, turns, pending, strict=True):
         if composed is None:
             continue
+        text = render(composed.output)
+        if run.work is not None:
+            # A reply in a workspace can hold a message, a change to the work,
+            # both, or neither. The work takes its change out of the reply. A
+            # reply with no message left is not put in the conversation.
+            text = run.work.read_reply(seat.actor_id, text)
+            if not text:
+                continue
         reply = await run.agents[seat.actor_id].publish(
             composed, turn=turn, new_context=new_context, caused_by=caused_by
         )
-        run.room.adopt(reply.message, render(reply.output))
+        run.room.adopt(reply.message, text)
         run.capture(reply.stream_id)
         published.append((seat, reply))
     return _Answered(published=published, asked=True)
@@ -1416,8 +1552,12 @@ async def run_chat_activity(
     _place_model_seats(spec, seat.room)
     session.state["chat_interaction_id"] = seat.room.interaction_id
     enrollment_id = session.state.get("enrollment_id")
+    work: SharedWork | None = None if spec.work is None else spec.work.begin()
+    notes: dict[str, list[str]] = {}
     run = _ChatRun(
         seat=seat,
+        work=work,
+        notes=notes,
         agents=_build_agents(
             spec,
             seat.room,
@@ -1425,6 +1565,9 @@ async def run_chat_activity(
             new_id=new_id,
             now=now,
             diagnostics=diagnostics,
+            work=work,
+            notes=notes,
+            visit_id=visit_id if isinstance(visit_id, str) else None,
         ),
         enrollment_id=enrollment_id if isinstance(enrollment_id, str) else None,
     )
@@ -1449,6 +1592,18 @@ async def run_chat_activity(
         await _restore(websocket, run, durable, store)
     else:
         durable = None
+    beside = _WorkContext(
+        websocket,
+        run,
+        spec,
+        durable,
+        visit_id=visit_id,
+        store=store,
+        new_context=new_context,
+        new_id=new_id,
+    )
+    if run.work is not None:
+        await run.work.open(beside)
 
     async def sink(message: ChatMessage, text: str) -> None:
         """Push one message this seat may see, and add it to its own transcript."""
@@ -1485,6 +1640,7 @@ async def run_chat_activity(
             visible=visible,
             read=_reader(websocket, frames),
             gateway=gateway,
+            beside=beside,
         )
     finally:
         seat.room.detach(run.participant_actor_id)
@@ -1537,6 +1693,7 @@ async def _converse(
     visible: Sequence[str],
     read: ReadFrame,
     gateway: Gateway | None,
+    beside: _WorkContext,
 ) -> None:
     """Read this seat's frames until the conversation ends, and answer each one."""
     await run.room.flush(
@@ -1544,11 +1701,65 @@ async def _converse(
     )
     await _greet(run, spec, new_context=new_context, new_id=new_id)
 
+    async def use_tool(seat: ChatSeatSpec, name: str, args: dict[str, Any]) -> str:
+        """Run and record one tool call of a model seat."""
+        return await _use_tool(
+            run,
+            durable,
+            seat,
+            name,
+            args,
+            visit_id=visit_id,
+            store=store,
+            new_context=new_context,
+            new_id=new_id,
+        )
+
+    async def event_turn(event: str) -> None:
+        """Ask the models to act after something that is not a message."""
+        if run.work is None:
+            return
+        run.work.happened(event)
+        answered = await _take_turns(
+            run,
+            spec,
+            new_context=new_context,
+            new_id=new_id,
+            channel_key=visible[0] if visible else spec.channel_key,
+            prompt_text="",
+            use_tool=use_tool,
+        )
+        for seat, reply in answered.published:
+            await run.room.deliver(
+                reply.message, new_context=new_context, new_id=new_id
+            )
+            await _record_reply_generation(
+                durable, spec, seat, reply, store=store, new_context=new_context
+            )
+        await run.work.after_turn(beside)
+
     posted = 0
+    waiting: asyncio.Future[dict[str, Any] | None] | None = None
+    asked_while_idle = False
     while posted < spec.max_messages:
-        frame = await read()
+        # The read is kept across an idle timeout, so no frame is lost.
+        waiting = waiting or asyncio.ensure_future(read())
+        idle = None if asked_while_idle or run.work is None else run.work.idle_after
+        await asyncio.wait({waiting}, timeout=idle)
+        if not waiting.done():
+            asked_while_idle = True
+            await event_turn("idle")
+            continue
+        frame, waiting = waiting.result(), None
+        asked_while_idle = False
         if frame is None or frame.get("type") == "chat_end":
             return
+        if frame.get("type") != "chat" and run.work is not None:
+            # A frame that is not a message can be a change to the shared work.
+            event = await run.work.on_frame(frame, beside)
+            if event is not None:
+                await event_turn(event)
+            continue
         if frame.get("type") != "chat":
             continue
         text = _participant_text(frame, spec.max_message_length)
@@ -1562,6 +1773,7 @@ async def _converse(
         if me is not None and me.watches and spec.watchers is None:
             continue
         posted += 1
+        await beside.human_row(text, "message")
         said = await run.room.post(
             actor_id=run.participant_actor_id,
             channel_key=channel_key,
@@ -1618,6 +1830,8 @@ async def _converse(
                 run, durable, visit_id=visit_id, store=store, new_context=new_context
             )
             continue
+        if run.work is not None:
+            run.work.happened("message")
         answered = await _take_turns(
             run,
             spec,
@@ -1626,13 +1840,19 @@ async def _converse(
             channel_key=channel_key,
             prompt_text=text,
             caused_by=said.event_id,
+            use_tool=use_tool,
         )
+        if run.work is not None:
+            await run.work.after_turn(beside)
         if not answered.published:
             # A seat that was asked and said nothing is a provider fault, and the
             # participant is told. A seat that was never asked is the study's own
             # rule working, and there is nothing to say.
-            if answered.asked:
+            # In a workspace a model may choose to say nothing.
+            if answered.asked and run.work is None:
                 await _notice(websocket, "no-reply", _NO_REPLY)
+            elif run.work is not None:
+                await websocket.send_json({"type": "chat_quiet"})
             await _end(
                 run, durable, visit_id=visit_id, store=store, new_context=new_context
             )
@@ -1659,6 +1879,198 @@ async def _converse(
         await _end(
             run, durable, visit_id=visit_id, store=store, new_context=new_context
         )
+
+
+class _WorkContext:
+    """What this engine gives to the shared work of a workspace.
+
+    It is the only way the work reaches the participant and the records, so the
+    work holds no socket and no store. It satisfies ``WorkContext``.
+    """
+
+    def __init__(
+        self,
+        websocket: WebSocket,
+        run: _ChatRun,
+        spec: ChatSpec,
+        durable: ChatDurability | None,
+        *,
+        visit_id: Any,
+        store: Store,
+        new_context: NewContext,
+        new_id: NewId,
+    ) -> None:
+        self._websocket = websocket
+        self._run = run
+        self._spec = spec
+        self._durable = durable
+        self._visit_id = visit_id if isinstance(visit_id, str) else None
+        self._store = store
+        self._new_context = new_context
+        self._new_id = new_id
+        self.me = run.participant_actor_id
+
+    async def send(self, frame: dict[str, Any]) -> None:
+        """Send one frame to the screen of the participant."""
+        await self._websocket.send_json(frame)
+
+    async def save(self, part: str, text: str, author_actor_id: str) -> None:
+        """Record one new version of a named part, with who made it."""
+        run, durable, visit_id = self._run, self._durable, self._visit_id
+        if durable is None or run.state is None or visit_id is None:
+            return
+        seed = f"work:{part}:{visit_id}:{durable.occurrence_key}:{len(run.state.work)}"
+        reference = await stage_artifact(
+            durable.artifacts,
+            data=text.encode("utf-8"),
+            media_type="text/plain",
+            new_artifact_id=lambda: durable.new_artifact_id(seed),
+            new_upload_id=durable.new_upload_id,
+            now=lambda: _instant(),
+            data_handling=_PARTICIPANT_TEXT,
+        )
+        await _commit_state(
+            run,
+            durable,
+            visit_id=visit_id,
+            store=self._store,
+            new_context=self._new_context,
+            updated=with_work(
+                run.state,
+                part=part,
+                artifact_id=reference.artifact_id,
+                author_actor_id=author_actor_id,
+                saved_at=_instant(),
+            ),
+        )
+
+    async def last_saved(self, part: str) -> str | None:
+        """Return the last recorded version of a part, or None."""
+        run, durable = self._run, self._durable
+        if durable is None or run.state is None:
+            return None
+        for saved in reversed(run.state.work):
+            if saved.part == part:
+                data = await durable.artifacts.read_artifact(saved.artifact_id)
+                return data.decode("utf-8")
+        return None
+
+    async def human_row(self, answer: str, event: str) -> None:
+        """Keep one training example where the participant is the one who answers.
+
+        The prompt is what the first model seat would get in the place of the
+        participant at this moment: the same instructions, the conversation with
+        the two sides exchanged, and the shared work as the participant saw it.
+        The answer is what the participant did. Call this before the message is
+        posted or the work is changed.
+        """
+        run, spec, durable, visit_id = (
+            self._run,
+            self._spec,
+            self._durable,
+            self._visit_id,
+        )
+        if durable is None or run.state is None or visit_id is None:
+            return
+        if not spec.model_seats or spec.compose is not None:
+            return
+        recent = run.room.context_for(self.me, limit=spec.context_messages)
+        as_me = replace(
+            spec.model_seats[0], actor_id=self.me, tools={}, tool_versions={}
+        )
+        seen = None if run.work is None else run.work.for_person
+        payload = _default_compose(run.room, frozenset({self.me}), as_me, seen)(recent)
+        artifact_id = await keep_example(
+            self._store,
+            self._new_id("request"),
+            payload=payload,
+            output={"text": answer},
+            about={
+                **_about(spec, run.room, self.me, run.work, visit_id)(),
+                "source": "human",
+                "event": event,
+            },
+        )
+        await _commit_state(
+            run,
+            durable,
+            visit_id=visit_id,
+            store=self._store,
+            new_context=self._new_context,
+            updated=with_example(run.state, artifact_id),
+        )
+
+
+async def _use_tool(
+    run: _ChatRun,
+    durable: ChatDurability | None,
+    seat: ChatSeatSpec,
+    name: str,
+    args: dict[str, Any],
+    *,
+    visit_id: Any,
+    store: Store,
+    new_context: NewContext,
+    new_id: NewId,
+) -> str:
+    """Run one tool that a model asked for, record it, and return the result.
+
+    The tool broker records that the call was made and executed. The transcript
+    records the values: the name, the arguments, and the result.
+    """
+    version = seat.tool_versions.get(name)
+    if version is None:
+        return await run_tool(seat.tools, name, args)
+    call_id = new_id("toolcall")
+
+    async def execute(invocation: ToolInvocation) -> ToolExecution:
+        del invocation
+        return ToolExecution(output=await run_tool(seat.tools, name, args))
+
+    broker = ToolBroker(
+        store=store, executor=execute, now=lambda: datetime.now(timezone.utc)
+    )
+    _, call = await broker.request(
+        context=new_context(call_id),
+        tool_call_id=call_id,
+        tool_version=version,
+        arguments_digest=compute_digest(json.dumps(args, sort_keys=True, default=str)),
+        idempotency_key=_fresh_idem(new_id),
+    )
+    done = await broker.execute(
+        context=new_context(call_id),
+        call=call,
+        tool_version=version,
+        invocation=ToolInvocation(arguments=None),
+    )
+    result = str(done.output)
+    if durable is None or run.state is None or not isinstance(visit_id, str):
+        return result
+    used = json.dumps({"name": name, "args": args, "result": result}, default=str)
+    reference = await stage_artifact(
+        durable.artifacts,
+        data=used.encode("utf-8"),
+        media_type="application/json",
+        new_artifact_id=lambda: durable.new_artifact_id(f"tool:{call_id}"),
+        new_upload_id=durable.new_upload_id,
+        now=lambda: _instant(),
+        data_handling=_PARTICIPANT_TEXT,
+    )
+    await _commit_state(
+        run,
+        durable,
+        visit_id=visit_id,
+        store=store,
+        new_context=new_context,
+        updated=with_tool_use(
+            run.state,
+            tool_call_id=call_id,
+            author_actor_id=seat.actor_id,
+            artifact_id=reference.artifact_id,
+            used_at=_instant(),
+        ),
+    )
+    return result
 
 
 async def _remember(
@@ -1803,15 +2215,31 @@ def with_speakers(spec: ChatSpec, derived_id: DeriveId) -> ChatSpec:
         return spec
     seats: list[ChatSeatSpec] = []
     for model in written:
-        key = model.key or _speaker_key(type(model.agent).__name__)
+        key = model.key or _speaker_key(type(model.llm).__name__)
         scope = f"{spec.channel_key}:{key}"
+        tools = {tool.__name__: tool for tool in model.tools}
         seats.append(
             ChatSeatSpec(
-                agent=model.agent,
-                adapter=model.adapter or adapter_for(model.agent.provider.value),
-                ids=agent_ids_for(model.agent, key, scope, derived_id),
+                agent=model.llm,
+                adapter=model.adapter or adapter_for(model.llm.provider.value),
+                ids=agent_ids_for(model.llm, key, scope, derived_id),
                 actor_id=derived_id("actor", scope),
                 resolve_secret=model.resolve_secret,
+                tools=tools,
+                tool_versions={
+                    name: ToolVersion(
+                        tool_version_id=derived_id("toolver", f"{scope}:{name}"),
+                        tool_definition_id=derived_id("tooldef", f"{scope}:{name}"),
+                        tool_kind="native",
+                        # shortcut: no tool is marked as one that changes
+                        # something; add an author flag when a study needs the
+                        # approval gate of the broker.
+                        mutating=False,
+                        approval_gate=False,
+                        egress_allowlist=[],
+                    )
+                    for name in tools
+                },
             )
         )
     return replace(spec, seat=None, seats=tuple(seats), speaker=None, speakers=())

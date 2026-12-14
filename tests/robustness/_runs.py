@@ -72,6 +72,8 @@ def seated_study(length: int, *, rounds: int = 1, fps: int = 0) -> Study:
             seats={YOU: Human(), PARTNER: Human()},
             episodes=rounds,
             between="Take a moment, then start the next round.",
+            # These tests check the recorded observations against the ledger.
+            record_observations=True,
         ),
         Page("debrief", "# Thank you"),
     )
