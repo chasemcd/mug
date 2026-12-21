@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         Text,
         Workspace,
     )
+    from mug.content.order import Sequence, Shuffle
     from mug.game.surface import Surface
     from mug.login import Google
 
@@ -41,6 +42,8 @@ _HOME = {
     "Google": "mug.login",
     "LLMAgent": "mug.authoring",
     "Provider": "mug.authoring",
+    "Sequence": "mug.content.order",
+    "Shuffle": "mug.content.order",
     "Surface": "mug.game.surface",
     **dict.fromkeys(
         (
@@ -84,6 +87,8 @@ __all__ = [
     "Model",
     "Page",
     "Provider",
+    "Sequence",
+    "Shuffle",
     "Study",
     "Surface",
     "Text",

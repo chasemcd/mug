@@ -4,6 +4,10 @@ This is the within-subject partner comparison the legacy study ran, written on t
 new stack. The participant cooks one round with each partner and then says which
 one they preferred -- overall, and on the four axes the study cares about.
 
+The order of the two partners is random for each participant (``Shuffle``), and
+each order is used equally often. Each round and the page after it stay together
+(``Sequence``).
+
 The comparison is one object. The platform blinds the two partners, shuffles which
 one is shown first, records the choice against the **candidate**, and exports the
 result beside the two trajectories it is about. The legacy version needed a custom
@@ -36,7 +40,19 @@ from examples.cogrid.env import (
 )
 from examples.cogrid.partners import exported_partner, scripted_chef
 from examples.cogrid.sprites import overcooked_assets
-from mug import Bot, Choice, Form, Game, Human, Likert, Page, Study, Text
+from mug import (
+    Bot,
+    Choice,
+    Form,
+    Game,
+    Human,
+    Likert,
+    Page,
+    Sequence,
+    Shuffle,
+    Study,
+    Text,
+)
 from mug.authoring import Axis, Comparison
 
 INSTRUCTIONS = pages.instructions(partner=pages.HUMAN_AI, rounds=pages.TWO_ROUNDS)
@@ -74,23 +90,26 @@ AXES = [
 ]
 
 
-def overcooked_first_round() -> object:
-    """Return the first round: one person, and the trained network beside them.
+def trained_partner_round(client_side: bool = False) -> object:
+    """Return the round with the trained network as the partner.
+
+    ``client_side=True`` steps the kitchen in the browser of the participant.
 
     The partner is the network the legacy study played against, and it needs nothing
     but its own seat's observation. It needs ``onnxruntime``: ``uv pip install
     onnxruntime``.
     """
     return Game(
-        "round-one",
+        "trained-partner",
         overcooked_kitchen(LAYOUT, ROUND_STEPS),
+        client_side=client_side,
         seats={CHEF_ONE: Human(), CHEF_TWO: Bot(exported_partner())},
         **COOKING,
     )
 
 
-def overcooked_second_round() -> object:
-    """Return the second round: a partner written by hand.
+def scripted_partner_round(client_side: bool = False) -> object:
+    """Return the round with a partner written by hand.
 
     The comparison is worth asking because the two partners are different in kind,
     not in setting: one is trained and one follows a written recipe. This one plans a
@@ -98,15 +117,20 @@ def overcooked_second_round() -> object:
     naming a ``sees``, not by holding an environment of its own.
     """
     return Game(
-        "round-two",
+        "scripted-partner",
         overcooked_kitchen(LAYOUT, ROUND_STEPS),
+        client_side=client_side,
         seats={CHEF_ONE: Human(), CHEF_TWO: Bot(scripted_chef())},
         **COOKING,
     )
 
 
-def overcooked_human_ai_study() -> Study:
-    """Return the ordered activities one participant walks through."""
+def overcooked_human_ai_study(client_side: bool = False) -> Study:
+    """Return the ordered activities one participant walks through.
+
+    ``client_side=True`` steps the two kitchens in the browser of the participant
+    (see ``overcooked_human_ai_browser``).
+    """
     return Study(
         Form(
             "consent",
@@ -117,15 +141,29 @@ def overcooked_human_ai_study() -> Study:
             ),
         ),
         Page("instructions", INSTRUCTIONS),
-        # Two rounds, two different partners. Each activity names the environment it
-        # runs and who is in it, so the manipulation is written where it takes effect.
-        overcooked_first_round(),
-        Page("between", pages.BETWEEN_PARTNERS),
-        overcooked_second_round(),
+        # Two rounds, two different partners, in a random order. Each round and
+        # the page after it stay together. ``balanced`` uses the two orders equally
+        # often, so the partner is not mixed up with the position.
+        Shuffle(
+            Sequence(
+                trained_partner_round(client_side),
+                Page("after-trained-partner", pages.AFTER_PARTNER),
+            ),
+            Sequence(
+                scripted_partner_round(client_side),
+                Page("after-scripted-partner", pages.AFTER_PARTNER),
+            ),
+            balanced=True,
+        ),
         Comparison(
             key="which-partner",
             ask="Did you prefer your first or your second partner?",
-            options={"First partner": "round-one", "Second partner": "round-two"},
+            # The participant does not see these labels. The page shows each round
+            # by its place: the first one played, and the second one played.
+            options={
+                "Trained partner": "trained-partner",
+                "Scripted partner": "scripted-partner",
+            },
             ties=True,
             on=AXES,
         ),
@@ -139,7 +177,8 @@ def overcooked_human_ai_study() -> Study:
             ),
         ),
         Page("debrief", pages.DEBRIEF_PARTNERS),
-        assets=overcooked_assets(),
+        # A browser scores the trained network itself, so it gets the model file.
+        assets=overcooked_assets(policy=client_side),
     )
 
 

@@ -42,12 +42,15 @@ def _browser_specs() -> list[tuple[str, BrowserGameSpec]]:
 
     found.append(("mountain-car", mountain_car_browser_spec()))
 
-    try:
-        from examples.cogrid.env import overcooked_browser
-    except Exception:  # pragma: no cover - the environment is an optional extra
-        return found
     pytest.importorskip("cogrid", reason="uv pip install cogrid==0.3.2")
-    found.append(("overcooked", overcooked_browser()))
+    from examples.cogrid.overcooked_human_ai_browser import (
+        overcooked_human_ai_browser_study,
+    )
+    from mug.mounts import browser_game_for
+
+    # The two programs that MUG writes: a trained partner, and a written one.
+    games = overcooked_human_ai_browser_study().game_activities
+    found.extend((key, browser_game_for(plays)) for key, plays in games.items())
     return found
 
 
@@ -117,8 +120,11 @@ def test_the_same_seed_and_actions_give_the_same_run_twice(
 
     assert len(first) == _FRAMES
     diverged = next(
-        (at for at, (one, two) in enumerate(zip(first, second, strict=True), start=1)
-         if one != two),
+        (
+            at
+            for at, (one, two) in enumerate(zip(first, second, strict=True), start=1)
+            if one != two
+        ),
         None,
     )
     assert diverged is None, (

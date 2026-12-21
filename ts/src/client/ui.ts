@@ -561,8 +561,7 @@ export function renderTurn(
  *
  * A pane is a frame: its head says what it is and whether the keyboard is going
  * to it, and everything else lives in one scrolling body under that head. The
- * bundled client has always built the pane this way and the stylesheet the two
- * clients share is written for it, so this client builds it the same.
+ * stylesheet is written for this shape.
  */
 export function paneBody(host: HTMLElement): HTMLElement {
   const body = document.createElement('div');
@@ -696,6 +695,10 @@ export function renderPanes(
     if (event.key !== 'Tab') {
       return;
     }
+    // With one stop there is nothing to cycle, and Tab stays the browser's.
+    if (stops().length < 2) {
+      return;
+    }
     event.preventDefault();
     panes.cycle(event.shiftKey);
   });
@@ -771,52 +774,186 @@ export interface ChatHandlers {
   onSkip?(): void;
 }
 
-/** Draw one axis: a slider between the two replies, or one scale for each of them.
+/** What one drawn axis holds: one row of cells, or one row for each reply. */
+interface AxisControl {
+  scope: 'pair' | 'each';
+  input: HTMLElement | null;
+  each: Map<string, HTMLElement>;
+}
+
+/** A small heading over one part of a panel, with its step number. */
+function sectionKey(text: string, step?: number): HTMLElement {
+  const key = document.createElement('div');
+  key.className = step ? 'key key--step' : 'key';
+  if (step) {
+    const n = document.createElement('span');
+    n.className = 'key__n';
+    n.textContent = String(step);
+    key.appendChild(n);
+  }
+  key.append(text);
+  return key;
+}
+
+function plainButton(label: string, kind: string): HTMLButtonElement {
+  const one = document.createElement('button');
+  one.type = 'button';
+  one.className = 'btn ' + kind;
+  one.textContent = label;
+  return one;
+}
+
+/**
+ * Draw one axis: a comparison between the two replies, or one scale for each
+ * reply. The answer names a reply and never a side of the screen.
  *
- * A comparative axis runs from one reply to the other with a midpoint, and the
- * value it sends back names the reply it favours -- never the side of the screen,
- * so a shuffled presentation cannot be read back wrong.
+ * It is a row of cells with nothing chosen, not a slider. A slider must start
+ * somewhere, so a participant who never touches it sends the value it started
+ * on, and the study records a judgement that nobody gave.
  */
 function renderAxis(
   axis: ChatAxisFrame,
   order: string[],
   panel: HTMLElement,
-): { scope: 'pair' | 'each'; slider: HTMLInputElement | null;
-     each: Map<string, HTMLInputElement> } {
-  const block = document.createElement('div');
+  letters: string,
+): AxisControl {
+  const block = document.createElement('fieldset');
+  block.className = 'axis';
   block.dataset['testid'] = 'chat-axis';
   block.dataset['axis'] = axis.key;
-  const label = document.createElement('label');
-  label.textContent = axis.ask;
-  block.appendChild(label);
-  const each = new Map<string, HTMLInputElement>();
-  let slider: HTMLInputElement | null = null;
-  if (axis.scope === 'each') {
-    for (const handle of order) {
+  const legend = document.createElement('legend');
+  legend.className = 'axis__ask';
+  legend.textContent = axis.ask;
+  block.appendChild(legend);
+  const each = new Map<string, HTMLElement>();
+
+  // The screen says back what was answered, in words. A mark on a row of cells
+  // is never the only record of what somebody meant.
+  const readoutFor = (): HTMLElement => {
+    const one = document.createElement('div');
+    one.className = 'readout';
+    one.setAttribute('role', 'status');
+    return one;
+  };
+  const cellRow = (
+    name: string,
+    values: [number, boolean][],
+    say: (value: number) => string,
+    readout: HTMLElement,
+    numbered: boolean,
+  ): HTMLElement => {
+    const cells = document.createElement('div');
+    cells.className = 'cells';
+    for (const [value, middle] of values) {
+      const wrap = document.createElement('label');
+      if (middle) {
+        wrap.dataset['middle'] = '';
+        wrap.append('=');
+      }
       const one = document.createElement('input');
-      one.type = 'range';
-      one.min = '1';
-      one.max = String(axis.points);
-      one.value = String(Math.ceil(axis.points / 2));
-      one.id = 'axis-' + axis.key + '-' + handle;
-      one.dataset['option'] = handle;
-      one.setAttribute('aria-label', axis.ask);
-      block.appendChild(one);
-      each.set(handle, one);
+      one.type = 'radio';
+      one.name = name;
+      one.value = String(value);
+      one.dataset['axis'] = axis.key;
+      one.setAttribute('aria-label', say(value));
+      one.addEventListener('change', () => {
+        readout.textContent = 'You said: ' + say(value);
+        readout.classList.add('readout--set');
+      });
+      wrap.appendChild(one);
+      if (numbered) {
+        // The cells carry their number, because an absolute scale is a number.
+        wrap.append(String(value));
+      }
+      cells.appendChild(wrap);
     }
-  } else {
-    slider = document.createElement('input');
-    slider.type = 'range';
-    slider.min = String(-axis.points);
-    slider.max = String(axis.points);
-    slider.step = '1';
-    slider.value = '0';
-    slider.id = 'axis-' + axis.key;
-    slider.setAttribute('aria-label', axis.ask);
-    block.appendChild(slider);
+    return cells;
+  };
+
+  if (axis.scope === 'each') {
+    const grid = document.createElement('div');
+    grid.className = 'each';
+    order.forEach((handle, at) => {
+      const letter = letters[at] ?? String(at + 1);
+      const one = document.createElement('fieldset');
+      one.className = 'axis';
+      one.style.margin = '0';
+      const head = document.createElement('legend');
+      head.className = 'each__head';
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = letter;
+      head.appendChild(badge);
+      const name = document.createElement('span');
+      name.className = 'each__name';
+      name.textContent = 'Reply ' + letter;
+      head.appendChild(name);
+      one.appendChild(head);
+      const values: [number, boolean][] = [];
+      for (let n = 1; n <= axis.points; n++) values.push([n, false]);
+      const readout = readoutFor();
+      const row = cellRow(
+        'axis-' + axis.key + '-' + handle,
+        values,
+        (n) => 'Reply ' + letter + ' is ' + n + ' of ' + axis.points,
+        readout,
+        true,
+      );
+      one.appendChild(row);
+      const ends = document.createElement('div');
+      ends.className = 'ends';
+      for (const word of [axis.low ?? 'Not at all', axis.high ?? 'Exactly']) {
+        const end = document.createElement('span');
+        end.textContent = word;
+        ends.appendChild(end);
+      }
+      one.appendChild(ends);
+      one.appendChild(readout);
+      grid.appendChild(one);
+      each.set(handle, row);
+    });
+    block.appendChild(grid);
+    panel.appendChild(block);
+    return { input: null, scope: 'each', each };
   }
+
+  // The two ends of a comparison carry the same badges as the two replies, so
+  // which end is which is read and not remembered.
+  const scaleEnd = (letter: string): HTMLElement => {
+    const end = document.createElement('span');
+    end.className = 'scale__end';
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = letter;
+    end.appendChild(badge);
+    end.append('more');
+    return end;
+  };
+  const first = letters[0] ?? 'A';
+  const second = letters[1] ?? 'B';
+  const values: [number, boolean][] = [];
+  for (let n = -axis.points; n <= axis.points; n++) values.push([n, n === 0]);
+  const readout = readoutFor();
+  const scale = document.createElement('div');
+  scale.className = 'scale';
+  scale.appendChild(scaleEnd(first));
+  const row = cellRow(
+    'axis-' + axis.key,
+    values,
+    (n) =>
+      n === 0
+        ? 'they are the same'
+        : 'Reply ' + (n < 0 ? first : second) + ' is ' + Math.abs(n) + ' of ' +
+          axis.points + ' more',
+    readout,
+    false,
+  );
+  scale.appendChild(row);
+  scale.appendChild(scaleEnd(second));
+  block.appendChild(scale);
+  block.appendChild(readout);
   panel.appendChild(block);
-  return { scope: axis.scope, slider, each };
+  return { input: row, scope: 'pair', each };
 }
 
 /**
@@ -969,28 +1106,38 @@ export function renderChat(
   let asking: {
     panel: HTMLElement;
     order: string[];
-    axes: Map<string, { scope: 'pair' | 'each'; slider: HTMLInputElement | null;
-      each: Map<string, HTMLInputElement> }>;
+    axes: Map<string, AxisControl>;
     shown: number;
   } | null = null;
 
+  // An axis that nobody answered sends nothing. The scales start with no mark,
+  // so a value here means that somebody put it there.
   const answers = (): ChatAxisAnswer[] => {
     const written: ChatAxisAnswer[] = [];
     if (asking === null) {
       return written;
     }
+    const marked = (cells: HTMLElement | null): number | null => {
+      const picked = cells?.querySelector<HTMLInputElement>('input:checked');
+      return picked ? Number(picked.value) : null;
+    };
     for (const [key, control] of asking.axes) {
       if (control.scope === 'each') {
-        for (const [option, input] of control.each) {
-          written.push({ axis: key, option, value: Number(input.value) });
+        for (const [option, cells] of control.each) {
+          const value = marked(cells);
+          if (value !== null) {
+            written.push({ axis: key, option, value });
+          }
         }
         continue;
       }
-      const value = Number(control.slider?.value ?? 0);
+      const value = marked(control.input);
+      if (value === null) {
+        continue;
+      }
       const side = value < 0 ? asking.order[0] : asking.order[1];
       if (value === 0 || side === undefined) {
-        // The midpoint favours neither reply, and it is the only answer that
-        // names none.
+        // The midpoint favours neither reply, and it names none.
         written.push({ axis: key, value: 0 });
       } else {
         written.push({ axis: key, option: side, value: Math.abs(value) });
@@ -999,25 +1146,50 @@ export function renderChat(
     return written;
   };
 
+  // Stop the participant writing, and say why. The box stays on the screen: a
+  // box that goes away leaves a hole where the thing they were about to use was.
+  const hold = (on: boolean, why = ''): void => {
+    input.disabled = on;
+    send.disabled = on || input.value.trim() === '';
+    input.placeholder = on ? why : 'Write a message';
+  };
+
   const screen: ChatScreen = {
     elicit(frame) {
       screen.settled();
+      const letters = 'ABCDEFGH';
       const panel = document.createElement('section');
       panel.dataset['testid'] = 'chat-candidates';
-      const ask = document.createElement('h3');
+      panel.className = 'panel';
+      const head = document.createElement('div');
+      head.className = 'panel__head';
+      head.appendChild(sectionKey('A judgement'));
+      const ask = document.createElement('h2');
+      ask.className = 'panel__ask';
       ask.id = 'chat-candidates-ask';
       ask.textContent = frame.ask;
-      panel.appendChild(ask);
+      head.appendChild(ask);
+      const note = document.createElement('div');
+      note.className = 'panel__note';
+      note.textContent = 'The conversation goes on from the one you choose.';
+      head.appendChild(note);
+      panel.appendChild(head);
+
+      // The work runs 1 read and pick, 2 compare, then send. A participant
+      // must never have to work out what to do first.
+      const readBlock = document.createElement('div');
+      readBlock.className = 'block block--flush';
+      const readHead = document.createElement('div');
+      readHead.className = 'block__head';
+      readHead.appendChild(sectionKey('Read both, and pick the one you want', 1));
+      readBlock.appendChild(readHead);
+
       const list = document.createElement('div');
       list.dataset['testid'] = 'chat-candidate-options';
-      list.setAttribute('role', 'group');
+      list.className = 'pair';
+      list.setAttribute('role', 'radiogroup');
       list.setAttribute('aria-labelledby', ask.id);
       const order: string[] = [];
-      const axes = new Map<
-        string,
-        { scope: 'pair' | 'each'; slider: HTMLInputElement | null;
-          each: Map<string, HTMLInputElement> }
-      >();
       const answer = (
         handle: string,
         verdict: 'choice' | 'tie' | 'both-bad',
@@ -1025,23 +1197,78 @@ export function renderChat(
         const elapsed = asking === null ? 0 : Date.now() - asking.shown;
         handlers.onChoose?.(handle, verdict, answers(), elapsed);
       };
-      for (const option of frame.options) {
+      const go = plainButton('Pick a reply above', 'btn--primary');
+      go.disabled = true;
+      go.dataset['testid'] = 'chat-candidate-send';
+      (frame.options ?? []).forEach((option, at) => {
         order.push(option.handle);
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset['handle'] = option.handle;
-        button.style.display = 'block';
-        button.style.margin = '0.5rem 0';
-        button.style.whiteSpace = 'pre-wrap';
-        button.style.textAlign = 'left';
-        button.textContent = option.text;
-        button.addEventListener('click', () => answer(option.handle, 'choice'));
-        list.appendChild(button);
+        const letter = letters[at] ?? String(at + 1);
+        const cell = document.createElement('label');
+        cell.className = 'option option--pick';
+        cell.dataset['handle'] = option.handle;
+        const pick = document.createElement('input');
+        pick.type = 'radio';
+        pick.name = 'candidate-choice';
+        pick.value = option.handle;
+        cell.appendChild(pick);
+        const top = document.createElement('div');
+        top.className = 'option__head';
+        const badge = document.createElement('span');
+        badge.className = 'badge badge--lg';
+        badge.textContent = letter;
+        top.appendChild(badge);
+        const name = document.createElement('span');
+        name.className = 'option__name';
+        name.textContent = 'Reply ' + letter;
+        top.appendChild(name);
+        cell.appendChild(top);
+        const body = document.createElement('div');
+        body.className = 'option__text';
+        body.textContent = option.text;
+        cell.appendChild(body);
+        const choose = document.createElement('div');
+        choose.className = 'option__pick';
+        const dot = document.createElement('span');
+        dot.className = 'option__dot';
+        dot.setAttribute('aria-hidden', 'true');
+        dot.textContent = '✓';
+        choose.appendChild(dot);
+        const word = document.createElement('span');
+        word.textContent = 'Choose this reply';
+        choose.appendChild(word);
+        cell.appendChild(choose);
+        pick.addEventListener('change', () => {
+          go.disabled = false;
+          go.textContent = 'Go on with Reply ' + letter;
+        });
+        list.appendChild(cell);
+      });
+      readBlock.appendChild(list);
+      panel.appendChild(readBlock);
+
+      const axes = new Map<string, AxisControl>();
+      if ((frame.axes ?? []).length > 0) {
+        const axisBlock = document.createElement('div');
+        axisBlock.className = 'block';
+        const axisHead = document.createElement('div');
+        axisHead.className = 'block__head';
+        axisHead.appendChild(sectionKey('How do they compare?', 2));
+        axisBlock.appendChild(axisHead);
+        for (const axis of frame.axes) {
+          axes.set(axis.key, renderAxis(axis, order, axisBlock, letters));
+        }
+        panel.appendChild(axisBlock);
       }
-      panel.appendChild(list);
-      for (const axis of frame.axes) {
-        axes.set(axis.key, renderAxis(axis, order, panel));
-      }
+
+      const foot = document.createElement('div');
+      foot.className = 'panel__foot';
+      go.addEventListener('click', () => {
+        const picked = list.querySelector<HTMLInputElement>('input:checked');
+        if (picked) {
+          answer(picked.value, 'choice');
+        }
+      });
+      foot.appendChild(go);
       if (frame.ties) {
         // A tie still resolves to the reply the thread goes on with, and the one
         // they read first is the honest choice for it.
@@ -1049,31 +1276,38 @@ export function renderChat(
           ['tie', 'They are about the same'],
           ['both-bad', 'Both are bad'],
         ] as const) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.dataset['verdict'] = verdict;
-          button.textContent = label;
-          button.addEventListener('click', () => answer(order[0] ?? '', verdict));
-          panel.appendChild(button);
+          const one = plainButton(label, 'btn--small');
+          one.dataset['verdict'] = verdict;
+          one.addEventListener('click', () => answer(order[0] ?? '', verdict));
+          foot.appendChild(one);
         }
       }
       if (frame.skippable) {
-        const skip = document.createElement('button');
-        skip.type = 'button';
+        const skip = plainButton('Skip this one', 'btn--quiet btn--small');
         skip.dataset['testid'] = 'chat-candidate-skip';
-        skip.textContent = 'Skip';
+        skip.style.marginLeft = 'auto';
         skip.addEventListener('click', () => {
           screen.settled();
           handlers.onSkip?.();
         });
-        panel.appendChild(skip);
+        foot.appendChild(skip);
       }
-      app.appendChild(panel);
+      panel.appendChild(foot);
+      // The judgement is a turn in the conversation, so it goes at the end of
+      // the conversation, not under the message box.
+      scroll.appendChild(panel);
+      scrollDown();
+      // The next thing the participant says follows from the reply they pick,
+      // so nothing can be written until then.
+      hold(true, 'Choose a reply above to go on');
       asking = { panel, order, axes, shown: Date.now() };
     },
     settled() {
-      asking?.panel.remove();
-      asking = null;
+      if (asking !== null) {
+        asking.panel.remove();
+        asking = null;
+        hold(false);
+      }
     },
     channels(keys, seat) {
       seatKey = seat ?? null;
@@ -1107,7 +1341,8 @@ export function renderChat(
         }
         // It is the same bubble the words will arrive in, so nothing on the
         // screen moves when they do.
-        pending = renderTurn('them', 'Them');
+        const picture = icons['Them'];
+        pending = renderTurn('them', 'Them', picture ? iconUrl(picture) : null);
         pending.dataset['testid'] = 'chat-waiting';
         const dots = document.createElement('span');
         dots.className = 'dots';
@@ -1201,8 +1436,10 @@ export interface ComparisonScreen {
   present(options: ComparisonOptions): void;
   /** Let the participant answer again, after the server refused their answer. */
   reopen(): void;
-  /** Stop accepting answers, once one is recorded. */
+  /** Stop accepting answers, once one is sent. */
   close(): void;
+  /** Take the options off the screen, once the answer is recorded. */
+  done(): void;
 }
 
 /**
@@ -1231,7 +1468,7 @@ export function renderComparison(
   head.appendChild(key);
   const heading = document.createElement('h2');
   heading.className = 'panel__ask';
-  heading.textContent = delivery.ask;
+  heading.textContent = delivery.ask || 'Which was better?';
   head.appendChild(heading);
   panel.appendChild(head);
   const waiting = document.createElement('p');
@@ -1350,6 +1587,9 @@ export function renderComparison(
         input.disabled = true;
       }
       submit.disabled = true;
+    },
+    done() {
+      list.remove();
     },
   };
 }

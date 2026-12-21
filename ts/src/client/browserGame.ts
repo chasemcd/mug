@@ -61,7 +61,29 @@ def _obs_hash():
 
 def _action_hash(action):
     return _mug_state_hash_hex(int(action))
+
+
+def _partner_obs():
+    # The numbers the exported partner is scored on. Only a bundle that seats a
+    # partner defines this, so a bundle without one is never asked.
+    return [float(x) for x in partner_observation()]
+
+
+def _partner_acts(action):
+    partner_acts(int(action))
 `;
+
+/** A seat that an exported network plays, scored by the browser. */
+export interface PartnerManifest {
+  model: string;
+  input_name: string;
+  output_name: string;
+  decide_every: number;
+  selection: 'argmax' | 'sample';
+  temperature: number;
+  default_action: number;
+  runtime_url: string;
+}
 
 /** The public game manifest, projected server-side for the browser. */
 export interface BrowserManifest {
@@ -82,6 +104,9 @@ export interface BrowserManifest {
   /** Chords: sequences of keys held together, each with the action it means. */
   action_chords?: readonly Chord[];
   default_action: number;
+  /** `single_keystroke`: one press is one action, however long the key is held. */
+  input_mode?: string;
+  partner?: PartnerManifest | null;
   hooks: string[];
   requires: string[];
   source_bundle: string;
@@ -116,6 +141,7 @@ export interface EpisodeRun {
   transitions: GameTransition[];
   boundary: EpisodeBoundary;
   actions: number[];
+  partnerActions: number[];
 }
 
 // A minimal view of the Pyodide interop surface this module uses.
@@ -136,6 +162,10 @@ export interface BrowserRuntime {
   commands: () => PyProxy;
   obsHash: () => string;
   actionHash: (action: number) => string;
+  /** The built partner, or null: then the seat holds its default action. */
+  partner: Partner | null;
+  partnerObservation: (() => PyProxy) | null;
+  partnerActs: ((action: number) => void) | null;
 }
 
 /** One slice of a run, as it is reported while the episode is played. */
@@ -144,6 +174,7 @@ export interface EpisodePart {
   final: boolean;
   transitions: GameTransition[];
   actions: number[];
+  partner_actions: number[];
   boundary?: EpisodeBoundary | undefined;
 }
 
@@ -151,6 +182,8 @@ export interface EpisodePart {
 export interface EpisodeOptions {
   renderer?: Renderer | undefined;
   pressed: Set<string>;
+  /** The actions of the presses not yet played (`single_keystroke`). */
+  taps?: number[] | undefined;
   hash: HashBytes;
   onStatus?: ((text: string) => void) | undefined;
   // Called with each slice of the run, and with the last one when the episode
@@ -160,7 +193,14 @@ export interface EpisodeOptions {
   onPart?: ((part: EpisodePart) => Promise<void> | void) | undefined;
 }
 
-function actionFor(manifest: BrowserManifest, pressed: Set<string>): number {
+function actionFor(
+  manifest: BrowserManifest,
+  pressed: Set<string>,
+  taps: number[],
+): number {
+  if (manifest.input_mode === 'single_keystroke') {
+    return taps.shift() ?? manifest.default_action;
+  }
   return resolveAction(
     pressed,
     manifest.action_bindings,
@@ -190,6 +230,138 @@ function transitionFor(
   };
 }
 
+// --- the exported partner ------------------------------------------------
+//
+// The environment steps in Pyodide, where no ONNX runtime can be installed, so
+// the browser's own runtime scores the network beside it. The decisions are
+// reported with the run: the server replays them when it runs the episode again.
+
+interface OrtTensor {
+  data: ArrayLike<number>;
+}
+interface Ort {
+  Tensor: new (type: string, data: Float32Array, dims: number[]) => OrtTensor;
+  InferenceSession: {
+    create(
+      url: string,
+      options: { executionProviders: string[] },
+    ): Promise<{ run(feeds: Record<string, OrtTensor>): Promise<Record<string, OrtTensor>> }>;
+  };
+}
+
+/** One paced decision of the partner seat. */
+export interface Partner {
+  decide(observation: number[]): Promise<number>;
+}
+
+let ortLoading: Promise<Ort> | null = null;
+
+// The inference runtime is a classic script, not a module: it is added to the
+// page one time and read from the window.
+function loadOrt(url: string): Promise<Ort> {
+  const page = window as unknown as { ort?: Ort };
+  if (page.ort) return Promise.resolve(page.ort);
+  ortLoading ??= new Promise<Ort>((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = url;
+    tag.async = true;
+    tag.addEventListener('load', () =>
+      page.ort ? resolve(page.ort) : reject(new Error('no inference runtime')),
+    );
+    tag.addEventListener('error', () =>
+      reject(new Error('the inference runtime did not load')),
+    );
+    document.head.appendChild(tag);
+  });
+  return ortLoading;
+}
+
+// A small seeded source of randomness, so that a partner that samples plays the
+// same way when the same episode runs again.
+function seededDraw(seed: number): () => number {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return ((state >>> 0) % 1000000) / 1000000;
+  };
+}
+
+function softmaxPick(scores: number[], temperature: number, draw: () => number): number {
+  const scaled = scores.map((value) => value / (temperature || 1));
+  const peak = Math.max(...scaled);
+  const weights = scaled.map((value) => Math.exp(value - peak));
+  const total = weights.reduce((sum, value) => sum + value, 0);
+  let cumulative = 0;
+  const target = draw();
+  for (let index = 0; index < weights.length; index++) {
+    cumulative += (weights[index] as number) / total;
+    if (target < cumulative) return index;
+  }
+  return weights.length - 1;
+}
+
+function argmaxPick(scores: number[]): number {
+  let best = 0;
+  for (let index = 0; index < scores.length; index++) {
+    if ((scores[index] as number) > (scores[best] as number)) best = index;
+  }
+  return best;
+}
+
+// Build the partner seat, or null. A partner that cannot be built is reported
+// and the seat holds its default action: the study loses its partner, and the
+// participant keeps the session.
+async function buildPartner(
+  manifest: BrowserManifest,
+  addressOf: ((name: string) => string | null) | undefined,
+  onStatus: ((text: string) => void) | undefined,
+): Promise<Partner | null> {
+  const declared = manifest.partner;
+  if (!declared) return null;
+  const url = addressOf ? addressOf(declared.model) : null;
+  if (!url) {
+    onStatus?.('the study declared no model named ' + declared.model);
+    return null;
+  }
+  onStatus?.('loading the partner...');
+  try {
+    const ort = await loadOrt(declared.runtime_url);
+    const session = await ort.InferenceSession.create(url, {
+      executionProviders: ['wasm'],
+    });
+    const draw = seededDraw(manifest.seed);
+    let held = declared.default_action;
+    let asked = 0;
+    return {
+      // The seat is asked on each frame. It decides on each `decide_every`th
+      // frame and holds that action between, as a controller on the server does.
+      async decide(observation: number[]): Promise<number> {
+        const due = asked % declared.decide_every === 0;
+        asked += 1;
+        if (!due) return held;
+        const input = new ort.Tensor('float32', Float32Array.from(observation), [
+          1,
+          observation.length,
+        ]);
+        const output = await session.run({ [declared.input_name]: input });
+        const scores = Array.from(output[declared.output_name]?.data ?? []);
+        held =
+          declared.selection === 'sample'
+            ? softmaxPick(scores, declared.temperature, draw)
+            : argmaxPick(scores);
+        return held;
+      },
+    };
+  } catch (error) {
+    onStatus?.('the partner could not be loaded: ' + String(error));
+    return null;
+  }
+}
+
+let booted: Promise<PyodideInterface> | null = null;
+
 async function loadPyodideRuntime(): Promise<PyodideInterface> {
   const url = 'https://cdn.jsdelivr.net/pyodide/' + PYODIDE_VERSION + '/full/pyodide.mjs';
   const module = (await import(/* @vite-ignore */ url)) as {
@@ -207,11 +379,18 @@ async function loadPyodideRuntime(): Promise<PyodideInterface> {
  */
 export async function preloadBrowserGame(
   manifest: BrowserManifest,
-  options: { onStatus?: (text: string) => void } = {},
+  options: {
+    onStatus?: (text: string) => void;
+    /** Where a declared file is served, by the name the study gave it. */
+    addressOf?: (name: string) => string | null;
+  } = {},
 ): Promise<BrowserRuntime> {
   const onStatus = options.onStatus;
   onStatus?.('loading the python runtime...');
-  const pyodide = await loadPyodideRuntime();
+  // One Python runtime for the page. A study with two different browser games
+  // loads the program of each into it, one after the other.
+  booted ??= loadPyodideRuntime();
+  const pyodide = await booted;
   await pyodide.loadPackage('micropip');
   const micropip = pyodide.pyimport('micropip');
   for (const requirement of manifest.requires) {
@@ -223,8 +402,19 @@ export async function preloadBrowserGame(
   // way the server re-computes it. It runs before the driver, which uses it.
   await pyodide.runPythonAsync(manifest.state_hash_source);
   await pyodide.runPythonAsync(DRIVER);
+  // The partner loads while the environment does, so the first frame is not the
+  // frame that downloads a model.
+  const partner = await buildPartner(manifest, options.addressOf, onStatus);
+  const seated = Boolean(manifest.partner);
   onStatus?.('environment ready');
   return {
+    partner,
+    partnerObservation: seated
+      ? (pyodide.globals.get('_partner_obs') as () => PyProxy)
+      : null,
+    partnerActs: seated
+      ? (pyodide.globals.get('_partner_acts') as (action: number) => void)
+      : null,
     reset: pyodide.globals.get('_reset') as (seed: number) => unknown,
     step: pyodide.globals.get('_step') as (action: number) => PyProxy,
     commands: pyodide.globals.get('_commands') as () => PyProxy,
@@ -264,6 +454,7 @@ export async function playBrowserEpisode(
   options: EpisodeOptions,
 ): Promise<EpisodeRun> {
   const { renderer, pressed, hash, onStatus, onPart } = options;
+  const taps = options.taps ?? [];
   const toCommands = (): SurfaceCommand[] =>
     runtime.commands().toJs({ create_proxies: false }) as SurfaceCommand[];
   const drawFrame = async (frame: number, keyframe: boolean): Promise<void> => {
@@ -281,6 +472,11 @@ export async function playBrowserEpisode(
   // The action sequence the client reports, so the server re-executes the run
   // under the same inputs and verifies the state-hash chain it produced.
   const actions: number[] = [];
+  // What the partner did on the same frames. The server cannot score the
+  // network, so it replays these when it runs the episode again.
+  const partnerActions: number[] = [];
+  // The seat holds its default until it first decides.
+  let partnerAction = manifest.partner ? manifest.partner.default_action : 0;
   let frame = 0;
   let solved = false;
 
@@ -297,6 +493,7 @@ export async function playBrowserEpisode(
       final,
       transitions: transitions.slice(reportedTo),
       actions: actions.slice(reportedTo),
+      partner_actions: partnerActions.slice(reportedTo),
       boundary,
     };
     reportedTo = frame;
@@ -308,7 +505,15 @@ export async function playBrowserEpisode(
   await screenFrame(performance.now());
   let due = performance.now();
   while (frame < manifest.max_steps) {
-    const action = actionFor(manifest, pressed);
+    const action = actionFor(manifest, pressed, taps);
+    if (manifest.partner && runtime.partnerActs) {
+      if (runtime.partner && runtime.partnerObservation) {
+        const seen = runtime.partnerObservation().toJs() as number[];
+        partnerAction = await runtime.partner.decide(seen);
+      }
+      runtime.partnerActs(partnerAction);
+      partnerActions.push(partnerAction);
+    }
     const outcome = runtime.step(action).toJs() as [unknown, unknown, boolean, boolean];
     const terminated = outcome[2];
     const truncated = outcome[3];
@@ -346,7 +551,7 @@ export async function playBrowserEpisode(
   };
   await report(true, boundary);
   onStatus?.(solved ? 'reached the goal' : 'episode ended');
-  return { transitions, boundary, actions };
+  return { transitions, boundary, actions, partnerActions };
 }
 
 // The extra render-packet fields the browser path carries alongside the commands.

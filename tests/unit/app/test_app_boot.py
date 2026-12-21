@@ -30,17 +30,17 @@ def test_root_serves_the_client_shell() -> None:
     response = _http().get("/")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "/static/main.js" in response.text
+    assert "/static/client/bootstrap.js" in response.text
 
 
 def test_static_mount_serves_the_client_module() -> None:
     """The static mount serves the shell's ES module and the renderer module."""
     client = _http()
-    main = client.get("/static/main.js")
+    main = client.get("/static/client/bootstrap.js")
     assert main.status_code == 200
     assert "WebSocket" in main.text
 
-    renderer = client.get("/static/renderer.js")
+    renderer = client.get("/static/client/renderer.js")
     assert renderer.status_code == 200
     assert "createRenderer" in renderer.text
 

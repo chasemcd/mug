@@ -726,11 +726,13 @@ export class ParticipantSession {
         break;
       case 'ack': {
         const position = message.ack?.stream_position;
+        // Only an ack with a position says that the write is kept. The first
+        // ack says that the command was read, and a refusal can still follow.
         if (position) {
           this.cursor = Math.max(this.cursor, position.sequence);
-        }
-        if (message.ack?.command_id) {
-          this.inFlightState.delete(message.ack.command_id);
+          if (message.ack?.command_id) {
+            this.inFlightState.delete(message.ack.command_id);
+          }
         }
         break;
       }
@@ -740,7 +742,9 @@ export class ParticipantSession {
         }
         break;
       default:
-        this.rejectWire(socket, 'the server sent an unknown frame');
+        // The server also sends frames that this screen does not read, for
+        // example the record of each step of a game for several seats.
+        break;
     }
   }
 

@@ -223,7 +223,13 @@ def test_two_people_at_one_environment_is_one_table() -> None:
 def test_a_browser_run_of_one_person_has_no_runtime_on_the_server() -> None:
     """The browser steps it, with a program that MUG writes from the study."""
     study = Study(
-        Game("drive", _hill(), runs="browser", seats={"agent": Human()}, render=_drawn)
+        Game(
+            "drive",
+            _hill(),
+            client_side=True,
+            seats={"agent": Human()},
+            render=_drawn,
+        )
     )
 
     assert mount_kind(study.game_activities["drive"]) == "browser_game"

@@ -222,7 +222,7 @@ def test_a_seat_the_environment_does_not_have_is_refused() -> None:
 def test_rounds_a_browser_run_plays_once_are_refused() -> None:
     """The author said what they wanted and nothing would say it was dropped."""
     with pytest.raises(ValueError, match="a browser run plays one"):
-        Game("drive", _hill(), runs="browser", episodes=3, render=_drawn)
+        Game("drive", _hill(), client_side=True, episodes=3, render=_drawn)
 
 
 def test_a_model_seat_in_a_browser_is_refused() -> None:
@@ -231,7 +231,7 @@ def test_a_model_seat_in_a_browser_is_refused() -> None:
         Game(
             "drive",
             _hill(),
-            runs="browser",
+            client_side=True,
             seats={"agent": Model(agent=None)},  # pyright: ignore[reportArgumentType]
             render=_drawn,
         )
@@ -281,7 +281,7 @@ def test_own_frames_are_refused_for_a_browser_run() -> None:
     from tests.unit.game.test_own_frames import KEYS, Dot
 
     with pytest.raises(ValueError, match="only when the game runs on the server"):
-        Game("dot", Dot, runs="browser", seats={"agent": Human()}, **KEYS)
+        Game("dot", Dot, client_side=True, seats={"agent": Human()}, **KEYS)
 
 
 def test_a_game_with_nobody_watching_needs_no_picture() -> None:

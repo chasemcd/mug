@@ -88,7 +88,7 @@ uv run python -m examples.mountain_car.browser_demo
 The game is the same game with one word added:
 
 ```python
-Game("play", "MountainCar-v0", runs="browser", seats={"agent": Human()}, render=render)
+Game("play", "MountainCar-v0", client_side=True, seats={"agent": Human()}, render=render)
 ```
 
 MUG sends the environment and your `render` function to the browser. The

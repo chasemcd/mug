@@ -10,8 +10,10 @@ Two things live here, both in TypeScript, both zero runtime dependencies:
   (`wire.ts`), the `/ws` session with the resume protocol (`session.ts`), the
   canvas renderer (`renderer.ts`), the Pyodide execution slice (`browserGame.ts`),
   the form/content/completion rendering (`ui.ts`), the driver (`client.ts`), and
-  the browser entry (`bootstrap.ts`). It is built on `@mug/kernel` and is a
-  TypeScript port of the reference JavaScript client under `mug/webclient/`.
+  the browser entry (`bootstrap.ts`). It is built on `@mug/kernel`. It is the only
+  participant client: `npm run build:web` writes it into `../mug/webclient/`,
+  which MUG serves, and the built files are committed. Build again after each
+  change in `src/` (`tests/unit/test_webclient_build.py` fails when you do not).
 
 The client core keeps every browser dependency behind an injected seam (the
 socket, the key-value store, the clock, the random source, the hasher), so it
@@ -30,7 +32,7 @@ needs node >= 18):
 nvm use              # or: nvm install
 npm ci
 npm run build        # tsc -> dist/ (CommonJS: kernel + conformance runners, for node)
-npm run build:web    # tsc -> dist-web/ (ES modules: kernel + client, for the browser)
+npm run build:web    # tsc -> ../mug/webclient/ (ES modules: kernel + client, for the browser)
 npm run conformance  # run the twin over the shared vectors
 npm run check        # type-check the CJS project (kernel + conformance)
 npm run check:web    # type-check the web project (kernel + client)

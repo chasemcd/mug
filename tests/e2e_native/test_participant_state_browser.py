@@ -3,7 +3,7 @@
 `tests/unit/app/test_participant_state.py` drives the whole server path over the
 socket. What it cannot show is that the client a participant actually runs exposes
 the bridge and re-reads what the server sends back. So this drives a headless
-Chromium through the shipped JavaScript client and uses the page bridge the way a
+Chromium through the client and uses the page bridge the way a
 study's own page would: read what is carried, write a namespace, walk on, and find
 it delivered to the next activity.
 
@@ -55,7 +55,7 @@ def _free_port() -> int:
 
 @pytest.fixture
 def state_server_url() -> Iterator[str]:
-    """Serve the study through the bundled JavaScript client."""
+    """Serve the study through the client."""
     app = build_study_app(study=_study(), store=InMemoryStore(), gateway=Gateway())
     port = _free_port()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")

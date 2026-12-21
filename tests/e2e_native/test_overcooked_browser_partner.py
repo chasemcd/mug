@@ -81,9 +81,12 @@ def _spec() -> object:
     """Return the shipped browser kitchen, with only the countdown taken off."""
     from dataclasses import replace
 
-    from examples.cogrid.env import overcooked_browser
+    from examples.cogrid.overcooked_human_ai import trained_partner_round
+    from mug.content.study import Study
+    from mug.mounts import browser_game_for
 
-    return replace(overcooked_browser(), max_steps=_FRAMES, countdown_seconds=0)
+    (plays,) = Study(trained_partner_round("browser")).game_activities.values()
+    return replace(browser_game_for(plays), max_steps=_FRAMES, countdown_seconds=0)
 
 
 def _reach_the_kitchen(page: Page, address: str) -> None:

@@ -6,7 +6,7 @@ tweening. The frozen ``SurfaceCommand`` has always carried all of it; the drawin
 surface offered four primitives and no object model, so half of the rendering API
 could not be reached from an environment at all.
 
-These tests are the surface's half of that. What the two clients do with the
+These tests are the surface's half of that. What the client does with the
 commands is proven in a real browser (``tests/e2e_native``); what is proven here is
 that the commands say what the environment meant.
 """

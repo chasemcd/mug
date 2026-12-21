@@ -36,9 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import shutil
 import socket
-import subprocess
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -47,7 +45,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-import pytest
 import uvicorn
 from fastapi import FastAPI
 from playwright.sync_api import BrowserContext, Page
@@ -66,11 +63,6 @@ from mug.participant_p2p_types import BrowserP2PConfig
 from mug.storage import ArtifactStaging, FinalizedArtifact, InMemoryStore
 from tests.e2e_native.browser_sim import off_thread
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 _IMPAIRMENT = Path(__file__).with_name("mesh_impairment.js")
 
 # The label the mesh data channel carries (``mug.game.signalling``). The shim
@@ -115,43 +107,6 @@ def _free_port() -> int:
     port = int(sock.getsockname()[1])
     sock.close()
     return port
-
-
-def _ensure_web_built() -> None:
-    """Build the TypeScript web client on demand; tolerate a failed build."""
-    if _BOOTSTRAP.exists():
-        return
-    tsc = _TS_ROOT / "node_modules" / ".bin" / "tsc"
-    if not tsc.exists():
-        return
-    subprocess.run(
-        [str(tsc), "-p", "tsconfig.web.json"],
-        cwd=_TS_ROOT,
-        capture_output=True,
-        check=False,
-        timeout=180,
-    )
-
-
-def _assemble_web_root(destination: Path) -> Path:
-    """Lay out the served root: the shell plus the compiled client and kernel."""
-    shutil.copy(_SHELL, destination / "index.html")
-    shutil.copy(
-        _SHELL.parents[3] / "mug" / "webclient" / "app.css",
-        destination / "app.css",
-    )
-    shutil.copytree(_DIST_WEB / "client", destination / "client")
-    shutil.copytree(_DIST_WEB / "kernel", destination / "kernel")
-    return destination
-
-
-def require_web_client() -> None:
-    """Skip the test unless the browser client can actually be served."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    _ensure_web_built()
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
 
 
 class CapturingStore(InMemoryStore):
@@ -235,7 +190,6 @@ class MeshBench:
 
 @contextmanager
 def serve_mesh(
-    tmp_path: Path,
     *,
     peers: int = 2,
     rounds: int = 1,
@@ -251,8 +205,6 @@ def serve_mesh(
     it more than once on a slow fetch. The mount now derives it from the game, so
     running here on the shipped default is part of what these tests check.
     """
-    require_web_client()
-    web_root = _assemble_web_root(tmp_path)
     store = CapturingStore()
     gateway = Gateway()
     spec = replace(
@@ -271,7 +223,6 @@ def serve_mesh(
                 seed=seed,
             ),
             require_launch=True,
-            web_root=web_root,
         )
         extra = [
             asyncio.run(
@@ -686,27 +637,3 @@ def assert_agrees_with_the_oracle(
         "the peers agreed on a trajectory that is not the one their own inputs "
         "imply; the mesh converged on the wrong answer"
     )
-
-
-__all__ = [
-    "CHANNEL_LABEL",
-    "FINISHED",
-    "CapturingStore",
-    "Impairment",
-    "MeshBench",
-    "assert_agrees_with_the_oracle",
-    "assert_the_participants_played",
-    "impairment_counts",
-    "install_impairment",
-    "oracle_frames",
-    "play_with_the_keys",
-    "read_and_continue",
-    "recorded_captures",
-    "recorded_episodes",
-    "require_web_client",
-    "sent_inputs",
-    "serve_mesh",
-    "take_packets",
-    "true_actions",
-    "wait_for_the_game",
-]

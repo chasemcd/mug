@@ -18,7 +18,7 @@ which is which in the game. The name still never says what a speaker *is*.
 The same study is where a person has **no seat**: both chefs are models and the
 person watches. The game pane used to tell that person "Your keys play", and the
 line under the panes that the game had the keyboard. The client cannot know on its
-own, so the server says it and both clients read it.
+own, so the server says it and the client reads it.
 
 These tests need Chromium. Run them with ``pytest tests/e2e_native``.
 
@@ -27,9 +27,7 @@ These modules use ASD-STE100 Simplified Technical English.
 
 from __future__ import annotations
 
-import shutil
 import socket as socketlib
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -47,11 +45,6 @@ from mug.storage import InMemoryStore
 
 pytestmark = pytest.mark.e2e
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 
 # What each chef says, so a reader can check which bubble came from which seat.
 _SAYS = {"0": "I have the onions", "1": "I will take the plates"}
@@ -136,22 +129,8 @@ def _serve(web_root: Path | None) -> Iterator[str]:
 
 @pytest.fixture
 def watched_url() -> Iterator[str]:
-    """Serve the two-model kitchen through the bundled JavaScript client."""
+    """Serve the two-model kitchen through the client."""
     yield from _serve(None)
-
-
-@pytest.fixture
-def ts_watched_url(tmp_path: Path) -> Iterator[str]:
-    """Serve the same through the TypeScript client."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-    shutil.copy(_SHELL, tmp_path / "index.html")
-    shutil.copy(_REPO_ROOT / "mug" / "webclient" / "app.css", tmp_path / "app.css")
-    shutil.copytree(_DIST_WEB / "client", tmp_path / "client")
-    shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
-    yield from _serve(tmp_path)
 
 
 def _two_speakers_read_as_two(page: Page, url: str) -> None:
@@ -227,18 +206,9 @@ def _at_least(page: Page, words: str, count: int, *, timeout: float = 20.0) -> N
         time.sleep(0.2)
 
 
-def test_the_bundled_client_tells_two_speakers_apart(
-    page: Page, watched_url: str
-) -> None:
-    """The shipped JavaScript client numbers the speakers it is sent."""
+def test_the_client_tells_two_speakers_apart(page: Page, watched_url: str) -> None:
+    """The client numbers the speakers it is sent."""
     _two_speakers_read_as_two(page, watched_url)
-
-
-def test_the_typescript_client_tells_two_speakers_apart(
-    page: Page, ts_watched_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _two_speakers_read_as_two(page, ts_watched_url)
 
 
 def _a_watcher_is_told_so(page: Page, url: str) -> None:
@@ -264,16 +234,8 @@ def _a_watcher_is_told_so(page: Page, url: str) -> None:
     )
 
 
-def test_the_bundled_client_tells_a_watcher_they_watch(
-    page: Page, watched_url: str
-) -> None:
+def test_the_client_tells_a_watcher_they_watch(page: Page, watched_url: str) -> None:
     _a_watcher_is_told_so(page, watched_url)
-
-
-def test_the_typescript_client_tells_a_watcher_they_watch(
-    page: Page, ts_watched_url: str
-) -> None:
-    _a_watcher_is_told_so(page, ts_watched_url)
 
 
 @pytest.fixture

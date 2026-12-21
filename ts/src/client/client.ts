@@ -6,8 +6,8 @@
  * answers and submits `flow.advance`, and, when the flow reaches the game, mounts
  * a canvas, captures the keyboard, and either draws the server's render packets
  * (server mode) or runs the environment in the browser through Pyodide and
- * reports the run over `game.capture` (browser mode). It reproduces the reference
- * JavaScript client, built on the kernel twin and the injected session.
+ * reports the run over `game.capture` (browser mode). It is
+ * built on the kernel twin and the injected session.
  */
 
 import { JsonValue } from '../kernel/index.js';
@@ -20,6 +20,7 @@ import {
   preloadMeshRuntime,
 } from './p2pGame.js';
 import { AssetManifest, DecodeAsset, LoadedAssets } from './assets.js';
+import { tapAction } from './bindings.js';
 import { renderMarkdown } from './markdown.js';
 import { RenderPacket, Renderer, createRenderer } from './renderer.js';
 import {
@@ -167,10 +168,14 @@ export class ParticipantClient {
   // again when **that** changes size and not only when the window does.
   private watchingRoom: ResizeObserver | null = null;
   private readonly pressed = new Set<string>();
+  // The presses not yet played, and the game that counts presses (or null).
+  private readonly taps: number[] = [];
+  private tapped: BrowserManifest | null = null;
   // The two panes of a composed activity, or null when the activity is one screen.
   private panes: Panes | null = null;
   private inputMode: 'server' | 'browser' = 'server';
   private preloadPromise: Promise<BrowserRuntime> | null = null;
+  private preloaded: string | null = null;
   private meshManifest: MeshManifest | null = null;
   private meshPreload: Promise<MeshRuntime> | null = null;
   private chat: ChatScreen | null = null;
@@ -218,7 +223,20 @@ export class ParticipantClient {
       event.preventDefault();
     }
     if (!this.pressed.has(event.key)) {
+      // A press counts when the key arrives. A held key repeats key down events,
+      // and those are not new presses.
       this.pressed.add(event.key);
+      if (this.tapped !== null && this.taps.length < 8) {
+        const action = tapAction(
+          event.key,
+          this.pressed,
+          this.tapped.action_bindings,
+          this.tapped.action_chords ?? [],
+        );
+        if (action !== null) {
+          this.taps.push(action);
+        }
+      }
       if (this.inputMode === 'server') {
         this.session.sendInput([...this.pressed]);
       }
@@ -300,18 +318,18 @@ export class ParticipantClient {
         onChatCandidatesError: (frame) => this.report('error: ' + frame.message, false),
         onChatCandidatesAck: () => this.chat?.settled(),
         onChatRoom: (frame) => {
-          this.chatChannels = frame.channels;
+          this.chatChannels = frame.channels ?? [];
           this.chatSeat = frame.seat;
-          this.chat?.channels(frame.channels, frame.seat);
+          this.chat?.channels(this.chatChannels, frame.seat);
         },
         onComparisonOptions: (frame) => this.comparison?.present(frame),
         onComparisonError: (frame) => {
+          // The key stays: the next try is the same answer, not a second one.
           this.comparison?.reopen();
-          this.comparisonKey = null;
           this.report('error: ' + frame.message, false);
         },
         onComparisonAck: () => {
-          this.comparison?.close();
+          this.comparison?.done();
           this.comparisonKey = null;
         },
         onP2P: (frame, socketEpoch) => {
@@ -362,6 +380,19 @@ export class ParticipantClient {
     this.session.start();
   }
 
+  /**
+   * The page bridge (`window.mug.state`): read what this participant carries,
+   * and write one namespace against the revision that was read. A write that
+   * the server refuses puts back what it replaced.
+   */
+  readonly state = {
+    get: (namespace: string): JsonValue | null => this.session.readState(namespace),
+    revision: (namespace: string): number => this.session.stateRevision(namespace),
+    set: (namespace: string, value: JsonValue): void => {
+      void this.session.writeState(namespace, value);
+    },
+  };
+
   /** Add time the page spent in the background, for the next measurement. */
   reportHidden(millis: number): void {
     this.session.reportHidden(millis);
@@ -376,7 +407,7 @@ export class ParticipantClient {
 
   private report(text: string, ok: boolean): void {
     this.config.status.textContent = text;
-    this.config.status.classList.toggle('ok', ok);
+    this.config.status.classList.toggle('state--weak', !ok);
   }
 
   private advance(answers: JsonValue): void {
@@ -392,7 +423,7 @@ export class ParticipantClient {
       this.startPreload(delivery.manifest);
       return;
     }
-    if (delivery.kind !== 'game' && delivery.kind !== 'chat') {
+    if (delivery.kind !== 'game') {
       // The flow moved past the interactive activity, so the screen it mounted is
       // gone: the next activity rewrites the app element over it.
       this.chat = null;
@@ -416,8 +447,6 @@ export class ParticipantClient {
         (answers) => this.advance(answers),
         this.assets,
       );
-    } else if (delivery.kind === 'game' && (delivery as GameDelivery).mode === 'browser') {
-      void this.startBrowserGame(delivery as GameDelivery);
     } else if (delivery.kind === 'game' && (delivery as GameDelivery).mode === 'peer') {
       void this.startPeerGame(delivery as GameDelivery);
     } else if (delivery.kind === 'workspace') {
@@ -438,6 +467,8 @@ export class ParticipantClient {
       this.startChat(undefined, true, (delivery as GameDelivery).icons ?? {});
     } else if (delivery.kind === 'game' && (delivery as GameDelivery).chat) {
       void this.startComposed(delivery as GameDelivery);
+    } else if (delivery.kind === 'game' && (delivery as GameDelivery).mode === 'browser') {
+      void this.startBrowserGame(delivery as GameDelivery);
     } else if (delivery.kind === 'game') {
       void this.startServerGame(delivery as GameDelivery);
     } else if (delivery.kind === 'comparison') {
@@ -474,21 +505,28 @@ export class ParticipantClient {
 
   private mountCanvas(caption?: string, size?: readonly number[]): void {
     const host = clearKeepingHead(this.gameHost());
-    // A composed activity's pane holds what is in it in a body of its own, the
-    // same as the bundled client does, so the one stylesheet the two clients
-    // share lays out one shape rather than two. Without it the pane's own rules
+    // A composed activity's pane holds what is in it in a body of its own, which
+    // is the shape the stylesheet lays out. Without it the pane's own rules
     // -- the padding, the scrolling, and where the picture sits in the room the
-    // pane has -- reached one client and not the other.
-    const app = this.panes === null ? host : paneBody(host);
+    // pane has -- do not apply.
+    // A game is not prose: the picture is not held to the reading column.
+    let app: HTMLElement;
+    if (this.panes === null) {
+      app = document.createElement('div');
+      app.className = 'sheet sheet--game';
+      host.appendChild(app);
+    } else {
+      app = paneBody(host);
+    }
     // What the participant reads while they play is the study's to write. The
     // client used to ship one study's instructions to every study it ran.
     if (caption !== undefined && caption !== '') {
       const legend = document.createElement('div');
       legend.dataset['testid'] = 'game-caption';
       // Centred in the pane like the picture under it, so the two line up.
-      legend.style.margin = '0 auto 0.5rem';
+      legend.className = 'prose';
+      legend.style.margin = '0 auto 0.75rem';
       legend.style.maxWidth = '600px';
-      legend.style.textAlign = 'left';
       renderMarkdown(legend, caption, this.assets);
       app.appendChild(legend);
       // A caption with pictures in it is one line tall until they arrive and two
@@ -502,10 +540,7 @@ export class ParticipantClient {
     const canvas = document.createElement('canvas');
     canvas.width = drawn[0];
     canvas.height = drawn[1];
-    canvas.style.background = '#dfe7f5';
-    canvas.style.border = '1px solid #333';
-    canvas.style.display = 'block';
-    canvas.style.maxWidth = '100%';
+    canvas.className = 'canvas';
     // The canvas takes focus, because in a composed activity the keyboard belongs
     // to whichever pane has it. Without this the participant could leave the
     // message box and have nowhere to go back to.
@@ -785,12 +820,21 @@ export class ParticipantClient {
       this.startMeshPreload(manifest);
       return;
     }
-    if (this.preloadPromise) {
+    // Each game activity can have its own program. A program that is loaded is
+    // not loaded again, and a new one waits for the one before it.
+    if (this.preloaded === manifest.source_bundle) {
       return;
     }
-    this.preloadPromise = preloadBrowserGame(manifest, {
-      onStatus: (text) => this.report(text, true),
-    });
+    this.preloaded = manifest.source_bundle;
+    const before: Promise<unknown> = this.preloadPromise ?? Promise.resolve();
+    this.preloadPromise = before
+      .catch(() => undefined)
+      .then(() =>
+        preloadBrowserGame(manifest, {
+          onStatus: (text) => this.report(text, true),
+          addressOf: (name) => this.assets.url(name),
+        }),
+      );
     this.preloadPromise.catch(() => this.report('failed to load the python runtime', false));
   }
 
@@ -804,6 +848,8 @@ export class ParticipantClient {
       this.report('the browser game is missing its manifest', false);
       return;
     }
+    this.tapped = manifest.input_mode === 'single_keystroke' ? manifest : null;
+    this.taps.length = 0;
     const cover = this.showLoading();
     try {
       this.startPreload(manifest);
@@ -819,6 +865,7 @@ export class ParticipantClient {
       await playBrowserEpisode(runtime, manifest, {
         renderer: this.renderer ?? undefined,
         pressed: this.pressed,
+        taps: this.taps,
         hash: this.config.env.hash,
         onStatus: (text) => this.report(text, true),
         onPart: async (part) => {
@@ -828,6 +875,7 @@ export class ParticipantClient {
           const payload = {
             episode,
             actions: part.actions,
+            partner_actions: part.partner_actions,
             first_frame: part.first_frame,
             final: part.final,
             generation: 1,
@@ -965,6 +1013,8 @@ export class ParticipantClient {
     this.watchingRoom = null;
     this.fitting = null;
     this.pressed.clear();
+    this.taps.length = 0;
+    this.tapped = null;
     this.renderer = null;
   }
 }

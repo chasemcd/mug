@@ -2,9 +2,7 @@
  * Written material, turned into a page a participant can read.
  *
  * A study writes its instructions, its debrief, and the caption beside its game
- * as markdown. This turns that into elements. It is the twin of
- * `mug/webclient/markdown.js`: both clients show a participant the same page, so
- * both read the same written material the same way.
+ * as markdown. This turns that into elements.
  *
  * Two rules shape what is supported.
  *

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from examples.cogrid.env import PARTNER_DECIDES_EVERY, chef_at
+from examples.cogrid.sprites import POLICY_ASSET
 from mug.casting import OnnxPolicy
 from mug.casting.types import OnnxPreprocessing
 from mug.game.controllers import HeuristicController, OnnxController
@@ -315,11 +316,21 @@ def the_kitchen(env: Any, seat: str) -> tuple[Any, str]:
     return env, seat
 
 
-def _planning(reach: int, *, fetches: bool, decide_every: int) -> HeuristicController:
+def _works_the_kitchen(seen: tuple[Any, Any]) -> int:
+    """Decide for the partner that fetches, cooks and delivers."""
+    return Chef(99, fetches=True).decide(*seen)
+
+
+def _keeps_the_station(seen: tuple[Any, Any]) -> int:
+    """Decide for the partner that stays near the pot."""
+    return Chef(99, fetches=False).decide(*seen)
+
+
+def _planning(*, fetches: bool, decide_every: int) -> HeuristicController:
     """Return a planning partner on the seat seam, shown the kitchen it stands in."""
-    chef = Chef(reach=reach, fetches=fetches)
+    # A function with a name, at the top level: it can then go to a browser too.
     return HeuristicController(
-        lambda seen: chef.decide(*seen),
+        _works_the_kitchen if fetches else _keeps_the_station,
         decide_every=decide_every,
         between=NOOP,
         sees=the_kitchen,
@@ -336,7 +347,7 @@ def scripted_chef(*, decide_every: int = PARTNER_DECIDES_EVERY) -> HeuristicCont
     ``decide_every`` is the frame skip -- how many frames pass between one decision
     and the next.
     """
-    return _planning(99, fetches=True, decide_every=decide_every)
+    return _planning(fetches=True, decide_every=decide_every)
 
 
 def station_keeper(*, decide_every: int = PARTNER_DECIDES_EVERY) -> HeuristicController:
@@ -346,7 +357,7 @@ def station_keeper(*, decide_every: int = PARTNER_DECIDES_EVERY) -> HeuristicCon
     square. It never walks to a stack, so it takes nothing the participant was
     going for, and it delivers nothing until the participant brings it something.
     """
-    return _planning(99, fetches=False, decide_every=decide_every)
+    return _planning(fetches=False, decide_every=decide_every)
 
 
 def exported_partner(
@@ -406,6 +417,11 @@ def exported_partner(
         draw=draws.random,
         decide_every=decide_every,
         between=NOOP,
+        # For a game that runs in a browser: the browser scores the network
+        # itself, from the model file that the study declares as an asset.
+        asset=POLICY_ASSET,
+        input_name=input_name,
+        output_name=output_name,
     )
 
 

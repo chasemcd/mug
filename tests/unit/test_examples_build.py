@@ -131,32 +131,6 @@ def test_an_example_that_needs_a_missing_package_says_which_one() -> None:
             pytest.skip(f"{wanted} is installed, so nothing is missing to report")
 
 
-def test_a_browser_study_builds_with_no_environment_beside_the_application(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The kitchen runs in the browser, so the server needs no kitchen package.
-
-    ``cogrid`` is not a dependency of this repository. A study that steps the
-    environment in the participant's browser must therefore compose on a machine
-    that does not have it: the wheel is installed into Pyodide, not beside the
-    application. This holds the browser study to that, by making the environment
-    package unavailable in the way a missing install is.
-    """
-    from examples.cogrid import env
-
-    def refuse() -> Any:
-        raise env.CoGridMissing("pretend cogrid is not installed")
-
-    monkeypatch.setattr(env, "_cogrid", refuse)
-
-    spec = env.overcooked_browser()
-
-    assert "FEATURES = " in spec.source_bundle
-    assert env.COGRID in spec.requires, (
-        "the browser gets the environment package, even though the server does not"
-    )
-
-
 def _court() -> Any:
     """Build the Slime Volleyball environment, which needs its own package."""
     from examples.slime_volleyball.env import slime_court
@@ -286,7 +260,7 @@ PLAYABLE = [
         "overcooked",
         "examples.cogrid.overcooked_human_ai",
         "overcooked_human_ai_study",
-        "round-two",
+        "scripted-partner",
         10,
         "cogrid",
     ),
@@ -294,7 +268,7 @@ PLAYABLE = [
         "overcooked_onnx",
         "examples.cogrid.overcooked_human_ai",
         "overcooked_human_ai_study",
-        "round-one",
+        "trained-partner",
         10,
         "cogrid,onnxruntime",
     ),

@@ -198,7 +198,7 @@ def draft_plan(
     """
     occurrences: list[Occurrence] = []
     outcomes: list[RandomizationOutcome] = []
-    for activity in study.activities:
+    for activity in _in_drawn_order(study, orders, outcomes, visit_id, derive, seed):
         treatment = within_treatment(study, activity.key)
         if treatment is None:
             occurrences.append(
@@ -233,6 +233,46 @@ def draft_plan(
     return PlanDraft(tuple(occurrences), tuple(outcomes))
 
 
+def _in_drawn_order(
+    study: Study,
+    orders: Mapping[str, Sequence[str]],
+    outcomes: list[RandomizationOutcome],
+    visit_id: str,
+    derive: Derive,
+    seed: Seed,
+) -> list[Any]:
+    """Return the activities in the order this participant meets them.
+
+    The items of each ``Shuffle`` change places as its drawn order says, and the
+    order is added to ``outcomes``. Each other activity keeps its place.
+    """
+    by_key = {activity.key: activity for activity in study.activities}
+    keys = [activity.key for activity in study.activities]
+    for shuffle in study.shuffles:
+        factor = shuffle.order
+        drawn = shuffle.in_order(orders.get(factor.key, factor.level_keys))
+        start = keys.index(shuffle.keys[0])
+        moved = [key for item in drawn for key in item]
+        keys[start : start + len(moved)] = moved
+        outcomes.append(
+            RandomizationOutcome(
+                flow_node_id=derive("flownode", f"{visit_id}:{factor.key}"),
+                rule_key=factor.key,
+                chosen=[item[0] for item in drawn],
+                seed_commitment=compute_digest(
+                    {"seed": seed(f"order:{visit_id}:{factor.key}").hex()}
+                ),
+            )
+        )
+    return [by_key[key] for key in keys]
+
+
+def _ordered_factors(study: Study) -> list[Treatment]:
+    """Return every factor that has an order: within-subject, and each Shuffle."""
+    within = [one for one in declared_treatments(study) if one.within]
+    return [*within, *(shuffle.order for shuffle in study.shuffles)]
+
+
 def drawn_orders(
     study: Study,
     *,
@@ -247,9 +287,7 @@ def drawn_orders(
     supplies because it needs the durable counts this layer does not hold.
     """
     orders: dict[str, list[str]] = {}
-    for treatment in declared_treatments(study):
-        if not treatment.within:
-            continue
+    for treatment in _ordered_factors(study):
         if treatment.order == Order.COUNTERBALANCED and counterbalance is not None:
             orders[treatment.key] = counterbalance(treatment)
         else:
@@ -262,8 +300,8 @@ def drawn_orders(
 def order_cells(study: Study, orders: Mapping[str, Sequence[str]]) -> list[Cell]:
     """Return the counter cells the drawn counterbalanced orders belong in."""
     found: list[Cell] = []
-    for treatment in declared_treatments(study):
-        if treatment.within and treatment.order == Order.COUNTERBALANCED:
+    for treatment in _ordered_factors(study):
+        if treatment.order == Order.COUNTERBALANCED:
             drawn = orders.get(treatment.key)
             if drawn is not None:
                 found.append(order_cell(treatment, "-".join(drawn)))

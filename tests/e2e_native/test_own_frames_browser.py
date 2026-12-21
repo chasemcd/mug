@@ -1,35 +1,21 @@
-"""A real browser shows the frames an environment draws itself, in both clients."""
+"""A real browser shows the frames an environment draws itself."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page
 
 from mug.content import Game, Human
 from tests.e2e_native.example_server import ink, one_game_study, serving
-from tests.e2e_native.test_ts_client_browser import (
-    _BOOTSTRAP,  # pyright: ignore[reportPrivateUsage]
-    _assemble_web_root,  # pyright: ignore[reportPrivateUsage]
-)
 from tests.unit.game.test_own_frames import KEYS, Dot
 
 pytestmark = pytest.mark.e2e
 
 
-@pytest.mark.parametrize("client", ["javascript", "typescript"])
-def test_a_game_with_no_render_is_seen_and_moves(
-    page: Page, tmp_path: Path, client: str
-) -> None:
-    mounted = {}
-    if client == "typescript":
-        if not _BOOTSTRAP.exists():
-            pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-        mounted["web_root"] = _assemble_web_root(tmp_path)
+def test_a_game_with_no_render_is_seen_and_moves(page: Page) -> None:
     study = one_game_study("dot", Game("dot", Dot, seats={"agent": Human()}, **KEYS))
 
-    with serving(study, **mounted) as url:
+    with serving(study) as url:
         page.goto(url)
         page.get_by_role("button", name="Continue").click()
         page.wait_for_selector("canvas", timeout=10_000)

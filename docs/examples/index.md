@@ -25,8 +25,8 @@ participant needs a ticket of their own.
 | `slime_volleyball/human_heuristic` | A person against a policy this example wrote | server | `slime_volleyball` |
 | `slime_volleyball/human_ai` | A person against an exported network | server | `slime_volleyball`, `onnxruntime` |
 | `slime_volleyball/human_human` | Two people, one fast game, no game server | browser peer-to-peer | `slime_volleyball` |
-| `cogrid/overcooked_human_ai` | A trained network and a written partner, then a judgement between them on five axes | server | `cogrid`, `onnxruntime` |
-| `cogrid/overcooked_human_ai_browser` | The same task with **nothing on the server**: the kitchen and the trained partner both run in the participant's browser | browser (Pyodide + onnxruntime-web) | `cogrid` |
+| `cogrid/overcooked_human_ai` | A trained network and a written partner **in a random order**, then a judgement between them on five axes | server | `cogrid`, `onnxruntime` |
+| `cogrid/overcooked_human_ai_browser` | The same study with **nothing on the server**: the kitchen and both partners run in the participant's browser | browser (Pyodide + onnxruntime-web) | `cogrid` |
 | `cogrid/overcooked_human_human` | Two people in one kitchen | browser peer-to-peer | `cogrid` |
 | `cogrid/overcooked_server_auth` | The same two people, with the server stepping | server | `cogrid` |
 | `cogrid/overcooked_llm_chat` | A language model plays the other chef **and talks** with the participant while it plays | server | `cogrid` (needs an Ollama runner) |

@@ -74,6 +74,7 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import Field
 
 from mug.authoring import Comparison
+from mug.content import order as ordering
 from mug.content.assets import Asset, resolve_sheets
 from mug.content.players import Human, Model, Seating
 from mug.content.types import ContentBody, ContentSpec, FormField, FormSpec
@@ -206,8 +207,6 @@ class Step:
     # on ``plays``; a multi-seat one has no ``plays``, and what it declared used
     # to be dropped with nothing said.
     assets: tuple[Asset, ...] = ()
-    # The program of a browser game that the author wrote (``Game(program=)``).
-    program: Any = None
 
     def field(self, field_key: str) -> FieldRef:
         """Return a pointer to one of this form's fields.
@@ -382,7 +381,7 @@ def Game(
     key: str,
     env: Any = None,
     *,
-    runs: Execution = "server",
+    client_side: bool = False,
     seats: Any = None,
     keys: Mapping[str, int] | None = None,
     held_actions: bool | None = None,
@@ -398,7 +397,6 @@ def Game(
     size: tuple[int, int] | None = None,
     chat: Any = None,
     record_observations: bool = False,
-    program: Any = None,
     start_button: bool = False,
 ) -> Step:
     """Play a game. This is one activity of a study.
@@ -415,8 +413,9 @@ def Game(
         ``AECEnv``) environments are accepted. MUG builds a new environment for
         each participant and reads the agents, the actions, the frame rate, and
         the episode length from it.
-    ``runs``
-        Where the environment steps: ``"server"`` (the default) or ``"browser"``.
+    ``client_side``
+        ``True`` to step the environment in the browser of the participant.
+        Without it, the environment steps on the server.
     ``seats``
         Who plays each agent of the environment. It is a dictionary from the
         agent name of the environment to ``Human()``, ``Bot(...)``, or
@@ -476,23 +475,12 @@ def Game(
         ``True`` to show a "Play" button when the game is ready. The round starts
         when the participant clicks it, with no countdown. It is for a browser
         game that one person plays: people who play together must start together.
-    ``program``
-        For a game that runs in the browser: the program that the browser runs
-        (a ``BrowserGameSpec`` for one person, a ``MeshGameSpec`` for people who
-        play together). Write it without ``env`` and without ``runs``: the
-        program makes the environment, and it runs in the browser.
-
     A study can hold more than one game activity, for example a practice round
     and then the real round.
 
     ``env`` can also be an older written specification. Do not use that form in
     a new study.
     """
-    if program is not None and env is not None:
-        raise ValueError(
-            f"the game {key!r} has a program and an environment. The program of "
-            "a browser game makes its own environment: write one of the two"
-        )
     env = as_factory(env)
     seating = _seating(key, seats)
     talk = _talked(key, chat)
@@ -509,13 +497,12 @@ def Game(
             seats=seating,
             assets=tuple(assets),
             record_observations=record_observations,
-            program=program,
         )
     plays = GameActivity(
         key=key,
         env=cast("EnvFactory", env),
         found=found,
-        runs=runs,
+        runs="browser" if client_side else "server",
         seats=cast("Seating | None", seating),
         keys=keys,
         held_actions=held_actions,
@@ -851,7 +838,7 @@ def _refuse_a_start_button_it_cannot_show(plays: GameActivity) -> None:
         # command when a server game needs the button.
         raise ValueError(
             f"the game {plays.key!r} has start_button=True and runs on the server. "
-            'The button is for a browser game for now (runs="browser").'
+            "The button is for a browser game for now (client_side=True)."
         )
 
 
@@ -1045,6 +1032,25 @@ def _conversations(written: list[Step]) -> dict[str, str]:
     return conversations
 
 
+def _flat(steps: Sequence[Any]) -> tuple[list[Any], tuple[ordering.Shuffled, ...]]:
+    """Return the steps with the wrappers opened, and what each Shuffle orders."""
+    flat: list[Any] = []
+    shuffles: list[ordering.Shuffled] = []
+    for step in steps:
+        if isinstance(step, ordering.Sequence):
+            flat.extend(step.steps)
+        elif isinstance(step, ordering.Shuffle):
+            items = tuple(
+                tuple(_as_step(one).activity.key for one in item.steps)
+                for item in step.items
+            )
+            flat.extend(one for item in step.items for one in item.steps)
+            shuffles.append(ordering.shuffled(step, items))
+        else:
+            flat.append(step)
+    return flat, tuple(shuffles)
+
+
 def _as_step(step: Step | Comparison) -> Step:
     """Read one written step, turning an author's comparison into its activity."""
     if isinstance(step, Comparison):
@@ -1186,10 +1192,11 @@ class Study:
     labels: tuple[Callable[..., Any], ...]
     login: Any
     programs: dict[str, Any]
+    shuffles: tuple[ordering.Shuffled, ...]
 
     def __init__(
         self,
-        *steps: Step | Comparison,
+        *steps: Step | Comparison | ordering.Sequence | ordering.Shuffle,
         design: Design | None = None,
         screen: Screen | None = None,
         admit: EligibilityRule | None = None,
@@ -1207,7 +1214,10 @@ class Study:
         object.__setattr__(self, "labels", tuple(labels))
         if not steps:
             raise ValueError("a study needs at least one activity")
-        written = [_as_step(step) for step in steps]
+        flat, shuffles = _flat(steps)
+        # The Shuffle wrappers of the study: which activities each one orders.
+        object.__setattr__(self, "shuffles", shuffles)
+        written = [_as_step(step) for step in flat]
         keys = [step.activity.key for step in written]
         if len(set(keys)) != len(keys):
             twice = sorted({key for key in keys if keys.count(key) > 1})
@@ -1216,15 +1226,9 @@ class Study:
                 f"{', '.join(map(repr, twice))} more than one time"
             )
         object.__setattr__(self, "activities", tuple(step.activity for step in written))
-        object.__setattr__(
-            self,
-            "programs",
-            {
-                step.activity.key: step.program
-                for step in written
-                if step.program is not None
-            },
-        )
+        # The browser program that MUG writes for each game that runs in a
+        # browser. The application fills it when it mounts the study.
+        object.__setattr__(self, "programs", {})
         object.__setattr__(
             self,
             "games",

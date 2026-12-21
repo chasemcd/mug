@@ -1,6 +1,6 @@
 """A game that the study names is played in a real browser, and it verifies.
 
-The study writes ``Game("play", "MountainCar-v0", runs="browser", render=...)``
+The study writes ``Game("play", "MountainCar-v0", client_side=True, render=...)``
 and no browser program. MUG writes the program. A real Chromium plays the round,
 and the server plays it again from the reported actions and gets the same states.
 
@@ -22,7 +22,7 @@ def test_a_named_game_runs_in_the_browser_and_the_server_verifies_it(
     page: Page,
 ) -> None:
     store = InMemoryStore()
-    with serving(mountain_car_study(runs="browser"), store=store) as address:
+    with serving(mountain_car_study(client_side=True), store=store) as address:
         page.goto(address)
         page.get_by_text("yes", exact=True).click()
         page.get_by_role("button", name="Continue").click()

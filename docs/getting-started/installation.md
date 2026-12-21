@@ -1,45 +1,47 @@
 # Installation
 
-Multi-User Gymnasium (MUG) requires Python 3.10 or higher and can be installed via pip.
+MUG needs Python 3.10 or later and a modern web browser.
 
-## Requirements
+!!! warning "Install from source for now"
 
-Before installing MUG, ensure you have:
-
-- Python 3.10 or higher
-- pip (Python package installer)
-- A modern web browser (Chrome, Firefox, Safari, or Edge)
-
-## Installation
-
-When building experiments, always install MUG with the server option:
+    The release on PyPI (`0.1.3`) is the earlier Flask runtime, which this
+    documentation no longer describes. Until the next release, install MUG from
+    the repository.
 
 ```bash
-pip install multi-user-gymnasium[server]
+git clone https://github.com/chasemcd/mug
+cd mug
+uv sync --all-extras
 ```
 
-This installs all dependencies needed to create and host experiments.
+## What the extras are
 
-!!! note
+| Extra | What it adds | When you need it |
+| --- | --- | --- |
+| `serve` | `uvicorn`, the server that runs a study | Always, to run a study |
+| `game` | `gymnasium` and `pettingzoo` | A study with a game |
+| `llm` | `httpx`, for the Ollama, Anthropic, and OpenAI adapters | A study with a language-model seat |
+| `postgres` | `asyncpg` | A deployment that keeps its data in Postgres |
 
-    The base installation (`pip install multi-user-gymnasium`) without `[server]` only installs the minimal core dependencies (`gymnasium` and `numpy`). This minimal version is automatically installed by Pyodide in the participant's browser when running client-side experiments. **As an experiment developer, you should always use the `[server]` option.**
+A study of forms and conversations needs no environment package, so `game` is
+optional.
 
+## Environments are the study's choice
 
-### Important: Eventlet Monkey Patching
+MUG installs no simulation environment. An example installs the one it uses:
 
-All experiment files must include eventlet monkey patching at the very top, before any other imports:
-
-```python
-from __future__ import annotations
-
-import eventlet
-
-eventlet.monkey_patch()
-
-# Now import MUG and other modules
-from mug.server import app
-from mug.scenes import stager, static_scene, gym_scene
-# ... rest of your imports
+```bash
+uv pip install cogrid==0.3.2   # examples/cogrid (Overcooked)
+uv pip install slimevb         # examples/slime_volleyball
+uv pip install onnxruntime     # to run an exported policy on the server
 ```
 
-This monkey patching must occur before importing any other modules to ensure proper asynchronous networking behavior. Without it, your experiments may not work correctly.
+## Check the installation
+
+```bash
+uv run python -m examples.mountain_car.native_demo
+```
+
+Open <http://127.0.0.1:8000>. You see a consent form, then the game.
+
+Next: [Quick Start](quick-start.md).

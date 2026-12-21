@@ -24,8 +24,6 @@ These modules use ASD-STE100 Simplified Technical English.
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -50,23 +48,6 @@ pytestmark = pytest.mark.e2e
 
 _WINDOW = {"width": 1440, "height": 900}
 _SIZE = (225, 180)
-
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
-
-
-def _ts_web_root(tmp_path: Path) -> Path:
-    """Copy the built TypeScript client where a server can serve it."""
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-    shutil.copy(_SHELL, tmp_path / "index.html")
-    shutil.copy(_REPO_ROOT / "mug" / "webclient" / "app.css", tmp_path / "app.css")
-    shutil.copytree(_DIST_WEB / "client", tmp_path / "client")
-    shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
-    return tmp_path
 
 
 # What the study puts in its prompt and what the model answers with. Both are
@@ -273,23 +254,6 @@ def test_the_drawer_holds_the_prompt_and_the_reply_of_a_real_inference(
     """
     page.set_viewport_size(_WINDOW)
     with serving(_study(), debug=True) as address:
-        read = _read_the_drawer(page, address)
-        _assert_a_seat_can_be_followed(page)
-
-    _assert_the_chain_is_on_the_screen(read)
-
-
-def test_the_typescript_client_draws_the_same_drawer(
-    page: Page, tmp_path: Path
-) -> None:
-    """Both shipped clients hold it, because a study may be served by either.
-
-    The two clients are written apart and drift apart, and a debugging aid that
-    exists in one of them is a debugging aid that is missing exactly when somebody
-    switches to the other to find out why the first behaved strangely.
-    """
-    page.set_viewport_size(_WINDOW)
-    with serving(_study(), debug=True, web_root=_ts_web_root(tmp_path)) as address:
         read = _read_the_drawer(page, address)
         _assert_a_seat_can_be_followed(page)
 

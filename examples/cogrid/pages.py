@@ -123,12 +123,13 @@ You will cook two rounds, each with a **different** partner, and then we will as
 you about them.
 """
 
-BETWEEN_PARTNERS = """
-# Round two
+# The page after a round with one partner. It does not say which round it was,
+# because the partners come in a random order.
+AFTER_PARTNER = """
+# Round finished
 
-You will now cook with a **different** partner on the same kitchen.
-
-![Chef with a blue hat](blue-chef =36x48) is still you.
+That is the end of the round with this partner. Each round has a **different**
+partner on the same kitchen.
 
 Press continue when you are ready.
 """
@@ -180,7 +181,7 @@ You cooked with another real participant.
 """
 
 __all__ = [
-    "BETWEEN_PARTNERS",
+    "AFTER_PARTNER",
     "BETWEEN_ROUNDS",
     "BETWEEN_ROUNDS_TALKING",
     "CONTROLS",

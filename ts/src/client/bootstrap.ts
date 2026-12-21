@@ -99,6 +99,7 @@ function bootstrap(): void {
       hiddenSince = null;
     }
   });
+  (window as unknown as { mug: unknown }).mug = { state: client.state };
   client.start();
   // The debug drawer, when the server is in debug mode. It is asked for once and
   // built beside everything else, so it survives a round ending, an activity

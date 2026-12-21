@@ -101,7 +101,7 @@ export class LoadedAssets implements AssetTable {
         // browser-run partner plays with. It is served the same way and has an
         // address like everything else, but decoding it as an image would fail
         // once per load and say nothing, so it is not attempted.
-        if (!declared.media_type.startsWith('image/')) {
+        if (declared.media_type && !declared.media_type.startsWith('image/')) {
           return;
         }
         try {

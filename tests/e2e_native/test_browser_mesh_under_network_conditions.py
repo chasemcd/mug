@@ -32,7 +32,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import Browser, Page
@@ -137,13 +136,12 @@ def _play_one_round(
 @pytest.mark.parametrize("impairment,least_hurt,least_corrected", _CONDITIONS)
 def test_two_real_browsers_reach_the_true_trajectory(
     browser: Browser,
-    tmp_path: Path,
     impairment: Impairment,
     least_hurt: int,
     least_corrected: int,
 ) -> None:
     """Whatever the connection does, the recorded run is the run the keys imply."""
-    with serve_mesh(tmp_path, peers=2, max_steps=_STEPS, fps=_FPS) as bench:
+    with serve_mesh(peers=2, max_steps=_STEPS, fps=_FPS) as bench:
         with _peers(browser, bench, [impairment, impairment]) as pages:
             schedules = _play_one_round(bench, pages, "Working together")
             counts = [impairment_counts(page) for page in pages]
@@ -185,9 +183,7 @@ def test_two_real_browsers_reach_the_true_trajectory(
         )
 
 
-def test_a_crowded_mesh_reaches_the_true_trajectory(
-    browser: Browser, tmp_path: Path
-) -> None:
+def test_a_crowded_mesh_reaches_the_true_trajectory(browser: Browser) -> None:
     """Three real browsers, each behind its own bad link.
 
     Every peer predicts every other, so the work grows with the square of the
@@ -198,7 +194,7 @@ def test_a_crowded_mesh_reaches_the_true_trajectory(
         Impairment(latency_ms=90, loss=0.2, seed=22),
         Impairment(latency_ms=140, jitter_ms=40, loss=0.1, seed=33),
     ]
-    with serve_mesh(tmp_path, peers=3, max_steps=_STEPS, fps=_FPS) as bench:
+    with serve_mesh(peers=3, max_steps=_STEPS, fps=_FPS) as bench:
         with _peers(browser, bench, impairments) as pages:
             schedules = _play_one_round(bench, pages, "Working together")
             counts = [impairment_counts(page) for page in pages]
@@ -211,7 +207,7 @@ def test_a_crowded_mesh_reaches_the_true_trajectory(
 
 
 def test_a_peer_that_goes_away_and_comes_back_still_lands_on_the_truth(
-    browser: Browser, tmp_path: Path
+    browser: Browser,
 ) -> None:
     """One browser says nothing for a while, then everything at once.
 
@@ -220,7 +216,7 @@ def test_a_peer_that_goes_away_and_comes_back_still_lands_on_the_truth(
     it was predicted.
     """
     away = Impairment(latency_ms=40, partition_ms=(900, 2400))
-    with serve_mesh(tmp_path, peers=2, max_steps=_STEPS, fps=_FPS) as bench:
+    with serve_mesh(peers=2, max_steps=_STEPS, fps=_FPS) as bench:
         with _peers(browser, bench, [away, Impairment(latency_ms=40)]) as pages:
             schedules = _play_one_round(bench, pages, "Working together")
             counts = [impairment_counts(page) for page in pages]
@@ -234,9 +230,7 @@ def test_a_peer_that_goes_away_and_comes_back_still_lands_on_the_truth(
     )
 
 
-def test_several_rounds_are_each_recorded_and_each_true(
-    browser: Browser, tmp_path: Path
-) -> None:
+def test_several_rounds_are_each_recorded_and_each_true(browser: Browser) -> None:
     """A study is not one episode. Every round is its own run, and each is right.
 
     A second round starts a new room over the same connections. It is where a
@@ -245,7 +239,7 @@ def test_several_rounds_are_each_recorded_and_each_true(
     reused the first membership. Each round is checked on its own.
     """
     impairment = Impairment(latency_ms=170, jitter_ms=70, loss=0.15, seed=7)
-    with serve_mesh(tmp_path, peers=2, rounds=2, max_steps=_STEPS, fps=_FPS) as bench:
+    with serve_mesh(peers=2, rounds=2, max_steps=_STEPS, fps=_FPS) as bench:
         with _peers(browser, bench, [impairment, impairment]) as pages:
             first = _play_one_round(bench, pages, "Working together")
             second = _play_one_round(bench, pages, "Between rounds")
@@ -264,9 +258,7 @@ def test_several_rounds_are_each_recorded_and_each_true(
         assert_agrees_with_the_oracle(bench, capture, schedules)
 
 
-def test_the_oracle_would_notice_if_the_mesh_were_wrong(
-    browser: Browser, tmp_path: Path
-) -> None:
+def test_the_oracle_would_notice_if_the_mesh_were_wrong(browser: Browser) -> None:
     """The comparison must be able to fail, or every check above is decoration.
 
     A trajectory in which every input landed one frame later than it was played is
@@ -274,7 +266,7 @@ def test_the_oracle_would_notice_if_the_mesh_were_wrong(
     peer-against-peer comparison holds throughout and the room records the run.
     The oracle must reject it.
     """
-    with serve_mesh(tmp_path, peers=2, max_steps=_STEPS, fps=_FPS) as bench:
+    with serve_mesh(peers=2, max_steps=_STEPS, fps=_FPS) as bench:
         with _peers(browser, bench, [Impairment(latency_ms=200)] * 2) as pages:
             schedules = _play_one_round(bench, pages, "Working together")
         captures = recorded_captures(bench)

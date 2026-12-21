@@ -510,3 +510,46 @@ def test_one_assignment_aggregate_holds_every_factor_of_a_crossed_unit() -> None
     assert sorted(one.treatment_key for one in written) == ["difficulty", "partner"]
     assert all(one.scope == "participant" for one in written)
     assert all(one.visit_id == _visit_of(store) for one in written)
+
+
+def test_a_shuffle_is_walked_in_the_drawn_order_and_balanced_over_people() -> None:
+    """Two bundles change places as one; with balance, both orders are used."""
+    from mug import Sequence, Shuffle
+
+    study = Study(
+        Form("consent", Choice("agree", "Do you consent to take part?", ["yes", "no"])),
+        Shuffle(
+            Sequence(Page("one", "# One"), Page("after-one", "# After one")),
+            Sequence(Page("two", "# Two"), Page("after-two", "# After two")),
+            balanced=True,
+        ),
+        Page("debrief", "# Thank you"),
+    )
+    store = InMemoryStore()
+    walks: list[list[str]] = []
+    for person in range(4):
+
+        def advance(answers: dict[str, Any], step: int, person: int = person) -> Any:
+            # Each command of each person has its own identity.
+            frame = _advance(answers, step)
+            frame["command"]["command_id"] = frame["command"]["command_id"][:-2] + (
+                f"{person}{step}"
+            )
+            frame["command"]["idempotency_key"] = (
+                "idem_" + (f"{person}{step}" * 11)[:21] + "A"
+            )
+            return frame
+
+        app = _app(store, study, Gateway(secret=_SECRET))
+        with app.websocket_connect("/ws") as socket:
+            assert socket.receive_json()["type"] == "handshake_ack"
+            assert socket.receive_json()["delivery"]["activity_key"] == "consent"
+            walked: list[str] = []
+            for step in range(1, 6):
+                socket.send_json(advance({"agree": "yes"} if step == 1 else {}, step))
+                walked.append(_next_delivery(socket)["activity_key"])
+        walks.append(walked)
+
+    one_first = ["one", "after-one", "two", "after-two", "debrief"]
+    two_first = ["two", "after-two", "one", "after-one", "debrief"]
+    assert sorted(walks) == [one_first, one_first, two_first, two_first]

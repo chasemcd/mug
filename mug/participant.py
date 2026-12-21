@@ -644,6 +644,10 @@ def _activity_spec(session: Session) -> Any:
     key = session.state.get("game_activity_key")
     if not isinstance(key, str):
         return None
+    program = _study_of(session).programs.get(key)
+    if program is not None:
+        # The browser program that MUG wrote for this game activity.
+        return program
     levels = session.state.get("levels")
     assigned = cast("dict[str, str]", levels) if isinstance(levels, dict) else {}
     return spec_for(_study_of(session), key, assigned)
@@ -1009,7 +1013,7 @@ async def _materialize(
             seed=seed,
             mint=_minting(gateway, session),
         )
-        if manipulates(study)
+        if manipulates(study) or study.shuffles
         else {}
     )
     receipt = await materialize_flow(
@@ -1401,7 +1405,8 @@ def _build_mint_browser_game(
             session.state.setdefault("browser_manifests", {}),
         )
         if activity_key not in minted:
-            spec = _study_of(session).games.get(activity_key)
+            study = _study_of(session)
+            spec = study.programs.get(activity_key, study.games.get(activity_key))
             minted[activity_key] = client_manifest(
                 spec if isinstance(spec, BrowserGameSpec) else mounted,
                 episode_id=gateway.new_id("episode"),

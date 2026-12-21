@@ -5,7 +5,7 @@ run a study rather than a demo: consent, instructions, the game, a short survey,
 and a debrief with a completion code.
 
 The same study runs in two ways. ``native_demo`` steps the environment on the
-server. ``browser_demo`` passes ``runs="browser"``, and then the browser of the
+server. ``browser_demo`` passes ``client_side=True``, and then the browser of the
 participant steps it (through Pyodide). No other part of the study changes.
 """
 
@@ -35,10 +35,10 @@ first.
 """
 
 
-def mountain_car_study(runs: str = "server") -> Study:
+def mountain_car_study(client_side: bool = False) -> Study:
     """Return the ordered activities one participant walks through.
 
-    ``runs`` says where the environment steps: ``"server"`` or ``"browser"``.
+    ``client_side=True`` steps the environment in the browser of the participant.
     """
     return Study(
         Form(
@@ -56,7 +56,7 @@ def mountain_car_study(runs: str = "server") -> Study:
         Game(
             "play",
             "MountainCar-v0",
-            runs=runs,  # pyright: ignore[reportArgumentType]
+            client_side=client_side,
             seats={"agent": Human()},
             render=render,
         ),

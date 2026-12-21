@@ -21,9 +21,7 @@ is a deployment concern, not a runtime one.
 from __future__ import annotations
 
 import asyncio
-import shutil
 import socket
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -48,10 +46,6 @@ from tests.e2e_native.browser_sim import off_thread
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 
 _RESEARCHER = PrincipalRef(
     kind="researcher", id="researcher_019b6000-0000-7000-8000-0000000000ab"
@@ -66,34 +60,6 @@ def _free_port() -> int:
     return port
 
 
-def _ensure_web_built() -> None:
-    """Build the TypeScript web client on demand; tolerate a failed build."""
-    if _BOOTSTRAP.exists():
-        return
-    tsc = _TS_ROOT / "node_modules" / ".bin" / "tsc"
-    if not tsc.exists():
-        return
-    subprocess.run(
-        [str(tsc), "-p", "tsconfig.web.json"],
-        cwd=_TS_ROOT,
-        capture_output=True,
-        check=False,
-        timeout=180,
-    )
-
-
-def _assemble_web_root(destination: Path) -> Path:
-    """Lay out the served root: the shell plus the compiled client and kernel."""
-    shutil.copy(_SHELL, destination / "index.html")
-    shutil.copy(
-        _SHELL.parents[3] / "mug" / "webclient" / "app.css",
-        destination / "app.css",
-    )
-    shutil.copytree(_DIST_WEB / "client", destination / "client")
-    shutil.copytree(_DIST_WEB / "kernel", destination / "kernel")
-    return destination
-
-
 class MeshStudy:
     """One served application, its store, and the two launch links it issued."""
 
@@ -104,15 +70,8 @@ class MeshStudy:
 
 
 @pytest.fixture
-def mesh_study(tmp_path: Path) -> Iterator[MeshStudy]:
-    """Serve the TypeScript client over a short two-player Tandem mesh."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    _ensure_web_built()
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-
-    web_root = _assemble_web_root(tmp_path)
+def mesh_study() -> Iterator[MeshStudy]:
+    """Serve a short two-player Tandem mesh."""
     store: Store = InMemoryStore()
     gateway = Gateway()
     # A short episode: this test is about the wiring, not about playing a long game.
@@ -127,7 +86,6 @@ def mesh_study(tmp_path: Path) -> Iterator[MeshStudy]:
                 channel_key="tandem", size=2, game=spec, seed=5
             ),
             require_launch=True,
-            web_root=web_root,
         )
         issued = asyncio.run(
             provision_launch_ticket(gateway, store, researcher=_RESEARCHER)
@@ -159,7 +117,7 @@ def _play_the_forms(page: Page) -> None:
     """Walk the author's own activities up to the game, in a real browser.
 
     This is the study from ``examples/tandem/study.py``: a two-part consent, an
-    instructions page, and a two-question pre-survey. The bundled client renders
+    instructions page, and a two-question pre-survey. The client renders
     them from the form specification alone, so an author writes activities and
     gets a working page with no client code.
 

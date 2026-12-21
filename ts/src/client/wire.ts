@@ -57,7 +57,7 @@ export type OutgoingFrame = CommandFrame | InputFrame;
 
 // The demo intent schema. The server reads the payload directly for the flow and
 // capture channels, so it never resolves this reference; the client sends a
-// well-formed placeholder, matching the reference JavaScript client.
+// well-formed placeholder.
 const DEMO_INTENT_DIGEST: Digest = { algorithm: 'sha-256', hex: 'a'.repeat(64) };
 export const DEMO_INTENT: SchemaRef = {
   name: 'mug.demo.intent',

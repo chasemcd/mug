@@ -17,9 +17,7 @@ It is not part of the fast unit gate; run it with ``pytest tests/e2e_native``
 
 from __future__ import annotations
 
-import shutil
 import socket as socketlib
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -43,12 +41,6 @@ from tests.support.chat import written_chat
 
 pytestmark = pytest.mark.e2e
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 
 _UUID = "019b6000-0000-7000-8000-{:012x}"
 _PARTNER_ACTOR = "actor_" + _UUID.format(0x600)
@@ -178,25 +170,8 @@ def _serve(web_root: Path | None) -> Iterator[str]:
 
 @pytest.fixture
 def coached_url() -> Iterator[str]:
-    """Serve the coached study through the bundled JavaScript client."""
+    """Serve the coached study through the client."""
     yield from _serve(None)
-
-
-@pytest.fixture
-def ts_coached_url(tmp_path: Path) -> Iterator[str]:
-    """Serve the same study through the TypeScript client instead."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-    shutil.copy(_SHELL, tmp_path / "index.html")
-    shutil.copy(
-        _SHELL.parents[3] / "mug" / "webclient" / "app.css",
-        tmp_path / "app.css",
-    )
-    shutil.copytree(_DIST_WEB / "client", tmp_path / "client")
-    shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
-    yield from _serve(tmp_path)
 
 
 def _two_channels_stay_apart(page: Page, url: str) -> None:
@@ -244,15 +219,6 @@ def _two_channels_stay_apart(page: Page, url: str) -> None:
     expect(page.get_by_text("Thank you")).to_be_visible(timeout=10_000)
 
 
-def test_the_bundled_client_keeps_a_private_channel_apart(
-    page: Page, coached_url: str
-) -> None:
-    """The shipped JavaScript client draws both channels and does not mix them."""
+def test_the_client_keeps_a_private_channel_apart(page: Page, coached_url: str) -> None:
+    """The client draws both channels and does not mix them."""
     _two_channels_stay_apart(page, coached_url)
-
-
-def test_the_typescript_client_keeps_a_private_channel_apart(
-    page: Page, ts_coached_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _two_channels_stay_apart(page, ts_coached_url)

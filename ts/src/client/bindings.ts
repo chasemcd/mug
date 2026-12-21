@@ -42,3 +42,35 @@ export function resolveAction(
   }
   return defaultAction;
 }
+
+/**
+ * What one press is worth, or null when the key is bound to nothing.
+ *
+ * This is the browser twin of `InputState._tap`, and the two must agree. The
+ * press is the key that **arrived**, not the first key that is down: to hold an
+ * arrow and then tap the pick-up key is one move and one pick-up. A chord wins
+ * when the arrival completes it.
+ */
+export function tapAction(
+  arrived: string,
+  pressed: Set<string>,
+  bindings: { [key: string]: number },
+  chords: readonly Chord[] = [],
+): number | null {
+  let bestSize = 0;
+  let best: number | null = null;
+  for (const chord of chords) {
+    if (
+      chord.keys.includes(arrived) &&
+      chord.keys.every((key) => pressed.has(key)) &&
+      chord.keys.length > bestSize
+    ) {
+      bestSize = chord.keys.length;
+      best = chord.action;
+    }
+  }
+  if (best !== null) {
+    return best;
+  }
+  return arrived in bindings ? (bindings[arrived] as number) : null;
+}

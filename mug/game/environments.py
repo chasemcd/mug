@@ -4,7 +4,7 @@ A study hands the platform the environment it trained against and nothing else. 
 module is what makes that enough: it builds the environment once, reads what it is,
 and returns the facts every other part of the platform needs.
 
-    Game("cook", kitchen, runs="browser", seats={0: Human(), 1: Bot(chef)})
+    Game("cook", kitchen, client_side=True, seats={0: Human(), 1: Bot(chef)})
 
 What is read, and what it replaces a study having to write:
 
@@ -46,9 +46,11 @@ import importlib.metadata as metadata
 import inspect
 import sys
 import textwrap
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
+
+from mug.game.browser_program import BrowserRefused, factory_for
 
 # What a game activity is given: something that takes no arguments and returns one of
 # the three environment APIs. An environment class is one. So is
@@ -475,13 +477,45 @@ def _travels(source: Any, module: str) -> tuple[tuple[str, ...], tuple[str, ...]
     **function imports** -- and one that imports the study itself is refused, because a
     participant's browser cannot install the study.
     """
-    roots = (
-        {module.split(".")[0]}
-        if isinstance(source, (type, functools.partial))
-        else _imports_of(source)
-    )
+    if _is_of_the_study(source):
+        # The function travels as text, with what it uses of the study.
+        try:
+            roots = imported_roots(factory_for(source)[0])
+        except BrowserRefused as why:
+            return (), (str(why),)
+    elif isinstance(source, (type, functools.partial)):
+        roots = {module.split(".")[0]}
+    else:
+        roots = _imports_of(source)
+    pins, local = pins_for(roots)
+    blocks = [why for one in pins if (why := _cannot_travel(_dist_name(one)))]
+    if local:
+        blocks.append(_refuse_local(source, local))
+    return pins, tuple(blocks)
+
+
+def _is_of_the_study(source: Any) -> bool:
+    """Say whether a function of the study builds the environment: the function
+    itself, or a ``functools.partial`` of it. A class is not; it is imported."""
+    made_by = source.func if isinstance(source, functools.partial) else source
+    if not inspect.isfunction(made_by):
+        return False
+    root = (made_by.__module__ or "").split(".")[0]
+    installed = metadata.packages_distributions().get(root)
+    return root not in sys.stdlib_module_names and not installed
+
+
+def imported_roots(text: str) -> set[str]:
+    """Return the top package of each import in a Python text."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(text)):
+        found.update(_imported_roots(node))
+    return found
+
+
+def pins_for(roots: Iterable[str]) -> tuple[tuple[str, ...], list[str]]:
+    """Return the pin of each installed package, and the roots not installed."""
     pins: list[str] = []
-    blocks: list[str] = []
     local: list[str] = []
     for root in sorted(roots):
         if root in sys.stdlib_module_names:
@@ -490,14 +524,8 @@ def _travels(source: Any, module: str) -> tuple[tuple[str, ...], tuple[str, ...]
         if not names:
             local.append(root)
             continue
-        for name in names:
-            pins.append(f"{name}=={metadata.version(name)}")
-            why = _cannot_travel(name)
-            if why is not None:
-                blocks.append(why)
-    if local:
-        blocks.append(_refuse_local(source, sorted(set(local))))
-    return tuple(sorted(set(pins))), tuple(blocks)
+        pins.extend(f"{name}=={metadata.version(name)}" for name in names)
+    return tuple(sorted(set(pins))), sorted(set(local))
 
 
 def with_dependencies_pinned(requires: Sequence[str]) -> tuple[str, ...]:
@@ -725,6 +753,9 @@ def bundle_for(source: EnvFactory, found: Derived) -> str:
     carried -- which is why it must import nothing of the study, and why that is
     checked before this is reached (``Derived.blocks``).
     """
+    if _is_of_the_study(source):
+        carried, build = factory_for(source)
+        return _BUNDLE.format(carried=carried, build=build)
     if isinstance(source, (type, functools.partial)):
         root = found.build.split("(")[0]
         module, _, name = root.rpartition(".")

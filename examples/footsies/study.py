@@ -277,7 +277,7 @@ def footsies_study() -> Study:
         Game(
             "fight",
             footsies,
-            runs="browser",
+            client_side=True,
             seats={"p1": Human(), "p2": Bot(HeuristicController(random_fighter))},
             keys={
                 "ArrowLeft": 1,

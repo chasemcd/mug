@@ -2,8 +2,7 @@
 
 ``tests/unit/app/test_comparison_flow.py`` proves what the ledger holds. This
 proves the screen: a participant plays two rounds in a headless Chromium, is shown
-the two runs blinded, clicks one, and reaches the debrief -- in the bundled
-JavaScript client and in the TypeScript client both, because a study should not
+the two runs blinded, clicks one, and reaches the debrief, because a study should not
 have to write its own client to ask a question.
 
 It is not part of the fast unit gate; run it with ``pytest tests/e2e_native``
@@ -12,9 +11,7 @@ It is not part of the fast unit gate; run it with ``pytest tests/e2e_native``
 
 from __future__ import annotations
 
-import shutil
 import socket as socketlib
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -35,11 +32,6 @@ from mug.storage import InMemoryStore
 
 pytestmark = pytest.mark.e2e
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 
 _ASK = "Which round went better?"
 
@@ -93,42 +85,8 @@ def _serve(web_root: Path | None) -> Iterator[str]:
 
 @pytest.fixture
 def comparison_server_url() -> Iterator[str]:
-    """Serve the comparison study through the bundled JavaScript client."""
+    """Serve the comparison study through the client."""
     yield from _serve(None)
-
-
-def _ensure_web_built() -> None:
-    """Build the TypeScript web client on demand; tolerate a failed build."""
-    if _BOOTSTRAP.exists():
-        return
-    tsc = _TS_ROOT / "node_modules" / ".bin" / "tsc"
-    if not tsc.exists():
-        return
-    subprocess.run(
-        [str(tsc), "-p", "tsconfig.web.json"],
-        cwd=_TS_ROOT,
-        capture_output=True,
-        check=False,
-        timeout=180,
-    )
-
-
-@pytest.fixture
-def ts_comparison_server_url(tmp_path: Path) -> Iterator[str]:
-    """Serve the same comparison study through the TypeScript client instead."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    _ensure_web_built()
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-    shutil.copy(_SHELL, tmp_path / "index.html")
-    shutil.copy(
-        _SHELL.parents[3] / "mug" / "webclient" / "app.css",
-        tmp_path / "app.css",
-    )
-    shutil.copytree(_DIST_WEB / "client", tmp_path / "client")
-    shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
-    yield from _serve(tmp_path)
 
 
 def _answer_the_comparison(page: Page, url: str) -> None:
@@ -155,15 +113,8 @@ def _answer_the_comparison(page: Page, url: str) -> None:
     expect(page.get_by_text("Thank you")).to_be_visible(timeout=10_000)
 
 
-def test_a_participant_answers_a_comparison_in_the_bundled_client(
+def test_a_participant_answers_a_comparison(
     page: Page, comparison_server_url: str
 ) -> None:
-    """The shipped JavaScript client renders the comparison frames it is sent."""
+    """The client renders the comparison frames it is sent."""
     _answer_the_comparison(page, comparison_server_url)
-
-
-def test_a_participant_answers_a_comparison_in_the_typescript_client(
-    page: Page, ts_comparison_server_url: str
-) -> None:
-    """The TypeScript client renders the same question the same way."""
-    _answer_the_comparison(page, ts_comparison_server_url)

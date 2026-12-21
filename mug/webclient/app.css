@@ -1070,7 +1070,7 @@ h3 {
  * put in the middle of it, rather than being poured into whichever pane has a
  * `1fr` on it.
  *
- * The two clients carry the same three numbers as `GAME_FLOOR_REM`,
+ * The client carries the same three numbers as `GAME_FLOOR_REM`,
  * `RAIL_MIN_REM` and `RAIL_MAX_REM`, because the grid needs them before the first
  * frame lands and the fit needs them in pixels. The client writes the game's
  * column from the size it drew at, so what is here is the shape before the first

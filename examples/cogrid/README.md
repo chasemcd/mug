@@ -20,15 +20,15 @@ these modules say what is missing rather than failing part way through a run.
 | --- | --- | --- |
 | `overcooked_human_ai.py` | A trained network and a written partner, one round each, then a judgement between them on five axes | server |
 | `overcooked_llm_chat.py` | A **language model** in the second seat that the participant can **talk to while they cook**, over three rounds and one conversation | server |
-| `overcooked_human_ai_browser.py` | The same task with **nothing on the server**: the kitchen and the trained partner both run in the participant's browser | browser (Pyodide) |
+| `overcooked_human_ai_browser.py` | The same study with **nothing on the server**: the kitchen and both partners run in the participant's browser | browser (Pyodide) |
 | `overcooked_human_human.py` | Two participants in one kitchen | browser peer-to-peer |
 | `overcooked_server_auth.py` | The same two participants, with the server stepping the kitchen | server |
 
 The server study needs `uv pip install onnxruntime`. The browser study needs
 nothing extra to score the model: the browser loads the JavaScript build of the
-same runtime and scores the same model file beside the environment. It also needs
-no kitchen beside the application -- `cogrid` is installed into the participant's
-browser, and the study composes without it on the server.
+same runtime and scores the same model file beside the environment. Both studies
+need `cogrid` on the server: the server reads the kitchen to write the browser
+program, and it runs each reported round again to check it.
 
 ```bash
 uv run python -m examples.cogrid.overcooked_human_ai
@@ -49,9 +49,9 @@ at start, and the second participant needs a second ticket against the same stor
 ## The pieces
 
 - `env.py` — the kitchen this study hands over, its scene, and its drawing. A
-  server-run study names `overcooked_kitchen()` and nothing else; the browser and
-  peer-to-peer studies still carry a Python bundle, because a browser run supplies
-  the program it runs.
+  server-run study and the browser study name `overcooked_kitchen()` and nothing
+  else: for `client_side=True`, MUG writes the browser program from the same
+  functions. The peer-to-peer study still carries a written program.
 - `partners.py` — the policies a participant is compared between.
   `exported_partner` is the trained network the legacy study played against;
   `scripted_chef` fetches, cooks, and delivers, so it runs the kitchen on its own
@@ -116,7 +116,10 @@ whole partner judgement is one object:
 Comparison(
     key="which-partner",
     ask="Did you prefer your first or your second partner?",
-    options={"First partner": "round-one", "Second partner": "round-two"},
+    options={
+        "Trained partner": "trained-partner",
+        "Scripted partner": "scripted-partner",
+    },
     ties=True,
     on=[
         Axis("coordination", "We coordinated our actions well together."),
@@ -130,6 +133,24 @@ answer **against the candidate rather than the screen position**, and exports it
 beside the two trajectories it is about. The legacy version of this study needed a
 custom slider scene, and recorded the answer as free-form scene data that nothing
 could join back to a run.
+
+## The random order
+
+The two partners come in a random order, so a preference for one partner is not a
+preference for the second round:
+
+```python
+Shuffle(
+    Sequence(trained_partner_round(), Page("after-trained-partner", ...)),
+    Sequence(scripted_partner_round(), Page("after-scripted-partner", ...)),
+    balanced=True,
+)
+```
+
+`Sequence` holds steps that stay together. `Shuffle` gives its items to each
+participant in a random order, and `balanced=True` uses each order equally often.
+MUG records the order in the plan of the visit. The participant sees the two
+rounds in the comparison as "Round 1" and "Round 2", in the order they played.
 
 ## What changed from the legacy version
 
@@ -174,8 +195,8 @@ argument: `exported_partner(decide_every=1)`.
 `kitchen_hud()` is the status line the legacy study showed: dishes delivered, and
 time left. It is drawn onto the **game's own surface**, so it is in the render
 packet, in the record, and in a replay — what the participant was being told is
-part of what happened to them. The browser bundle draws the same line itself,
-because in browser execution the study owns the whole drawing.
+part of what happened to them. A game that runs in a browser draws the same line
+from the same function.
 
 ## Rounds, and which modes can play them
 

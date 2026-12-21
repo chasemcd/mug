@@ -14,9 +14,10 @@ What is left here is the three things only this study can say:
   observation does not carry: the counters, the pots, and where each chef is;
 - ``render`` and ``kitchen_hud`` -- the drawing and the status line that read it.
 
-``overcooked_browser()`` and ``overcooked_mesh()`` are still written as browser
-bundles, because a browser run carries its own Python program and the platform does
-not write that program for a named environment yet.
+A game for one person that runs in a browser uses the same four things: MUG
+writes the browser program from them (``client_side=True``). ``overcooked_mesh()``
+is still a written program, because MUG does not write the program for two
+people in two browsers yet.
 
 The ``cogrid`` package is not a dependency of this repository. An environment is
 the study's own choice, so this module says what is missing rather than failing
@@ -30,8 +31,6 @@ from __future__ import annotations
 import functools
 from typing import Any, cast
 
-from examples.cogrid.sprites import POLICY_ASSET
-from mug.game.browser import BrowserGameSpec, BrowserPartner
 from mug.game.browser_mesh import BrowserMeshSpec
 from mug.game.env import StepResult
 from mug.game.surface import Surface
@@ -634,271 +633,6 @@ def draw(replica):
 # drift -- which sprite each thing is painted with, and which frame of which sheet
 # that is -- is injected into the header from this module's own maps, so those
 # decisions still have one source.
-_BROWSER_BUNDLE = '''
-import functools
-
-from cogrid.cogrid_env import CoGridEnv
-from cogrid.envs import registry
-from cogrid.envs.overcooked import overcooked_grid_objects
-from cogrid.envs.overcooked.agent import OvercookedAgent
-from cogrid.envs.overcooked.rewards import DeliveryReward
-
-# CoGrid numbers its agents. The participant cooks the first; the exported network
-# cooks the second.
-COOK = 0
-PARTNER = 1
-
-CONFIG = {
-    "name": "overcooked",
-    "num_agents": 2,
-    "action_set": "cardinal_actions",
-    # The full feature set, because it is what the exported network was trained on.
-    # A shorter one would score a vector of the wrong size and the partner would
-    # never act.
-    "features": FEATURES,
-    "rewards": [DeliveryReward(coefficient=1.0, common_reward=True)],
-    "grid": {"layout": "overcooked_" + LAYOUT + "_v0"},
-    "scope": "overcooked",
-    "max_steps": MAX_STEPS,
-    "pickupable_types": ["onion", "onion_soup", "plate", "tomato", "tomato_soup"],
-}
-
-# What the partner is doing until it next decides. The driver sets this each frame
-# from the browser's inference runtime, and the server sets it from the reported
-# run when it re-executes the episode to verify it.
-_partner_action = 0
-_kitchen = None
-
-
-def partner_acts(action):
-    """Take the action the exported partner chose for this frame."""
-    global _partner_action
-    _partner_action = int(action)
-
-
-def partner_observation():
-    """Return the numbers the exported partner is scored on this frame."""
-    return _kitchen.partner_obs()
-
-
-class Kitchen:
-    """One kitchen, one person, and one exported network cooking beside them."""
-
-    def __init__(self):
-        identifier = "Overcooked-" + LAYOUT + "-browser"
-        registry.register(
-            environment_id=identifier,
-            env_class=functools.partial(
-                CoGridEnv, config=CONFIG, agent_class=OvercookedAgent
-            ),
-        )
-        self.env = registry.make(identifier)
-        self.seen = {}
-        self.frame = 0
-        self.delivered = 0
-
-    def reset(self, seed=None):
-        observed, _info = self.env.reset(seed=seed)
-        self.seen = dict(observed)
-        self.frame = 0
-        self.delivered = 0
-        return self._numbers(COOK), {}
-
-    def step(self, action):
-        moves = {COOK: int(action), PARTNER: int(_partner_action)}
-        observed, rewards, terminated, truncated, _info = self.env.step(moves)
-        self.seen = dict(observed)
-        self.frame += 1
-        earned = float(rewards.get(COOK, 0.0))
-        self.delivered += int(round(earned))
-        return (
-            self._numbers(COOK),
-            earned,
-            bool(terminated.get(COOK, False)),
-            bool(truncated.get(COOK, False)),
-            {},
-        )
-
-    def partner_obs(self):
-        return self._numbers(PARTNER)
-
-    def _numbers(self, who):
-        found = self.seen.get(who)
-        if found is None:
-            return []
-        return [float(one) for one in found]
-
-    def scene(self):
-        """Return one frame of the kitchen as plain data, as the server does.
-
-        CoGrid writes its stepped state back onto the grid objects only when it is
-        asked to draw, so a study that read the grid without asking would show the
-        opening frame for the whole round.
-        """
-        self.env._sync_objects_from_state()
-        tiles = []
-        things = []
-        pots = []
-        for item in self.env.grid.grid:
-            if item is None:
-                continue
-            kind = type(item).__name__
-            where = [int(item.pos[0]), int(item.pos[1])]
-            is_pot = isinstance(item, overcooked_grid_objects.Pot)
-            if kind in TERRAIN or is_pot:
-                tiles.append([TERRAIN.get(kind, "counter.png"), where])
-            if is_pot:
-                tiles.append(["pot.png", where])
-                pots.append([where, len(item.objects_in_pot), int(item.cooking_timer)])
-            placed = getattr(item, "obj_placed_on", None)
-            for held in (placed, item):
-                name = type(held).__name__ if held is not None else ""
-                if name in MOVABLE:
-                    things.append([MOVABLE[name], where])
-        chefs = []
-        for chef in self.env.grid.grid_agents.values():
-            carried = type(chef.inventory[0]).__name__ if chef.inventory else ""
-            chefs.append(
-                [
-                    [int(chef.pos[0]), int(chef.pos[1])],
-                    DIRECTIONS[str(int(chef.dir))],
-                    CARRIED.get(carried, ""),
-                ]
-            )
-        return {"tiles": tiles, "things": things, "pots": pots, "chefs": chefs}
-
-
-def make_env():
-    """Build the kitchen this browser runs, and keep it where the partner reads it."""
-    global _kitchen
-    _kitchen = Kitchen()
-    return _kitchen
-
-
-def _sprite(name, sheet, where, ident, depth=0, tween=None):
-    """Return one square of a sprite sheet as a surface command.
-
-    The frame is the name the sheet was packed under, so this bundle carries no
-    name-to-index map: the three that used to be injected into its header are gone.
-    """
-    row, column = where
-    found = {
-        "op": "image", "id": ident, "relative": True, "image_name": sheet,
-        "frame": name,
-        "x": column / COLS, "y": row / ROWS,
-        "w": 1.0 / COLS, "h": 1.0 / ROWS, "depth": depth,
-    }
-    if tween is not None:
-        found["tween_duration"] = tween
-    return found
-
-
-def draw(_observation):
-    """Return the surface commands for the kitchen as it stands, and the status."""
-    scene = _kitchen.scene()
-    commands = [
-        {"op": "rect", "id": "floor", "relative": True, "color": BACKGROUND,
-         "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "depth": -3}
-    ]
-    for index, tile in enumerate(scene["tiles"]):
-        commands.append(
-            _sprite(tile[0], "terrain", tile[1], "tile-" + str(index), depth=-2)
-        )
-    for index, thing in enumerate(scene["things"]):
-        commands.append(
-            _sprite(thing[0], "objects", thing[1], "thing-" + str(index), depth=1)
-        )
-    for index, pot in enumerate(scene["pots"]):
-        where, count, timer = pot
-        if not count:
-            continue
-        name = (
-            "soup-onion-cooked.png" if timer == 0
-            else "soup-onion-" + str(count) + "-cooking.png"
-        )
-        commands.append(
-            _sprite(name, "objects", where, "pot-" + str(index), depth=1)
-        )
-        if timer and count == 3:
-            commands.append({
-                "op": "text", "id": "pot-timer-" + str(index), "relative": True,
-                "text": "%02d" % timer, "color": "#cc0000", "font_size": 14,
-                "x": where[1] / COLS, "y": where[0] / ROWS, "depth": 2,
-            })
-    for index, chef in enumerate(scene["chefs"]):
-        where, facing, carrying = chef
-        commands.append(
-            _sprite(facing + carrying + ".png", "chefs", where,
-                    "chef-" + str(index), depth=1, tween=75)
-        )
-        commands.append(
-            _sprite(facing + "-" + HAT[str(index)] + "hat.png", "chefs",
-                    where, "chef-" + str(index) + "-hat", depth=2, tween=75)
-        )
-    left = max(0, MAX_STEPS - _kitchen.frame) / float(FPS)
-    commands.append({
-        "op": "rect", "id": "hud-band", "relative": True, "color": "#101418",
-        "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.085, "depth": 100,
-    })
-    commands.append({
-        "op": "text", "id": "hud-text", "relative": True, "color": "#f5f7fa",
-        "text": "Dishes delivered: %03d     Time left: %.1fs" % (
-            _kitchen.delivered, left
-        ),
-        "font_size": 15, "x": 0.015, "y": 0.061, "depth": 101,
-    })
-    return commands
-'''
-
-
-def overcooked_browser(
-    *,
-    layout: str = "cramped_room",
-    max_steps: int = 600,
-    seed: int = 7,
-    decide_every: int = PARTNER_DECIDES_EVERY,
-) -> BrowserGameSpec:
-    """Return the browser-run kitchen: one person, one exported network, no server.
-
-    The environment steps in the participant's browser through Pyodide and the
-    trained policy is scored beside it by the browser's own inference runtime. The
-    model is named rather than addressed: ``overcooked-policy`` is a declared study
-    asset (see ``overcooked_assets``), and the client resolves the name the same
-    way it resolves a sprite.
-    """
-    cols, rows = _grid_of(layout)
-    header = (
-        f'LAYOUT = "{layout}"\n'
-        f"MAX_STEPS = {max_steps}\nCOLS = {cols}\nROWS = {rows}\nFPS = {FPS}\n"
-        f'BACKGROUND = "{KITCHEN_BACKGROUND}"\n'
-        f"FEATURES = {list(KITCHEN_FEATURES)!r}\n"
-        f"TERRAIN = {_TERRAIN!r}\nMOVABLE = {_MOVABLE!r}\nCARRIED = {_CARRIED!r}\n"
-        f"DIRECTIONS = { ({str(k): v for k, v in _DIRECTIONS.items()})!r}\n"
-        f"HAT = { ({str(k): v for k, v in _HAT.items()})!r}\n"
-    )
-    return BrowserGameSpec(
-        channel_key="overcooked",
-        source_bundle=header + _BROWSER_BUNDLE,
-        requires=("numpy", COGRID),
-        action_bindings=dict(ACTION_BINDINGS),
-        default_action=NOOP,
-        input_mode="single_keystroke",
-        seed=seed,
-        fps=FPS,
-        max_steps=max_steps,
-        partner=BrowserPartner(
-            model=POLICY_ASSET,
-            decide_every=decide_every,
-            # The legacy study drew the partner's action from the softmax of its
-            # scores rather than taking the greatest. A kitchen is full of states
-            # where two moves score alike, and a partner that always broke that tie
-            # the same way walked the same circle for a whole round.
-            selection="sample",
-            default_action=NOOP,
-        ),
-    )
-
-
 def overcooked_mesh(
     *, layout: str = "cramped_room", max_steps: int = 1350
 ) -> BrowserMeshSpec:
@@ -935,7 +669,6 @@ __all__ = [
     "kitchen_scene",
     "kitchen_size",
     "make_kitchen",
-    "overcooked_browser",
     "overcooked_kitchen",
     "overcooked_mesh",
     "overcooked_scene",

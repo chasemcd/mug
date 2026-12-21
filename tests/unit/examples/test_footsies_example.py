@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("footsiesgym", reason="uv pip install 'footsies-gym>=1.2'")
 
-from examples.footsies.study import footsies, footsies_study, random_fighter, render
+from examples.footsies.study import footsies, footsies_study, render
 from mug.mounts import browser_game_for
 
 
@@ -97,10 +97,10 @@ def test_a_policy_that_cannot_travel_is_refused_by_name() -> None:
         Game(
             "fight",
             footsies,
-            runs="browser",
+            client_side=True,
             seats={
                 "p1": Human(),
-                "p2": Bot(HeuristicController(random_fighter, decide_every=4)),
+                "p2": Bot(HeuristicController(lambda observation: 0)),
             },
             keys={" ": 3},
             held_actions=True,
@@ -108,7 +108,7 @@ def test_a_policy_that_cannot_travel_is_refused_by_name() -> None:
             render=render,
         )
     )
-    with pytest.raises(MountRefused, match="'p2'"):
+    with pytest.raises(MountRefused, match="Write it with def"):
         browser_game_for(study.game_activities["fight"])
 
 
@@ -125,7 +125,7 @@ def test_a_play_button_replaces_the_countdown_and_needs_one_person() -> None:
         Game(
             "fight",
             footsies,
-            runs="browser",
+            client_side=True,
             seats={"p1": Human(), "p2": Human()},
             keys={" ": 3},
             held_actions=True,

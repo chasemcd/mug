@@ -146,9 +146,10 @@ class HeuristicController:
         self._policy = policy
         self._pace = Pace(decide_every, between)
         self.sees = sees
-        # What a browser program carries: the function, if it decides each frame
-        # from the observation only.
-        self.plain_policy = policy if decide_every == 1 and sees is None else None
+        # What a browser program carries, so that the browser plays this seat.
+        self.policy = policy
+        self.decide_every = decide_every
+        self.between = between
 
     def decide(self, observation: object) -> int:
         """Return the action the policy chooses, or what it does between."""
@@ -178,6 +179,9 @@ class OnnxController:
         decide_every: int = 1,
         between: int | None = None,
         sees: SeatView | None = None,
+        asset: str | None = None,
+        input_name: str = "input",
+        output_name: str = "logits",
     ) -> None:
         if policy.selection_mode == "sample" and draw is None:
             raise ControllerUnavailable("a sampling policy needs a random draw")
@@ -186,6 +190,16 @@ class OnnxController:
         self._draw = draw
         self._pace = Pace(decide_every, between)
         self.sees = sees
+        # What a browser needs to score the network itself: the name of the
+        # declared study asset that is the model file, and the names of its input
+        # and output. A game that runs on the server does not use them.
+        self.asset = asset
+        self.input_name = input_name
+        self.output_name = output_name
+        self.decide_every = decide_every
+        self.between = between
+        self.selection = policy.selection_mode
+        self.temperature = policy.temperature or 1.0
 
     def decide(self, observation: object) -> int:
         """Score the observation, then select an action by the policy's mode.

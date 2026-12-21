@@ -188,8 +188,21 @@ def normalized_study(study: Study) -> dict[str, Any]:
             for activity in study.activities
         ],
         "design": _design_of(study),
+        **_shuffles_of(study),
         "screen": _screen_of(study),
         "assets": _assets_of(study),
+    }
+
+
+def _shuffles_of(study: Study) -> dict[str, Any]:
+    """Describe the Shuffle wrappers. A study with none stays the version it was."""
+    if not study.shuffles:
+        return {}
+    return {
+        "shuffles": [
+            {"items": [list(item) for item in one.items], "order": one.order.order}
+            for one in study.shuffles
+        ]
     }
 
 
@@ -265,9 +278,7 @@ def _treatments_at(study: Study, activity: Activity) -> list[dict[str, Any]]:
     even when the activities read the same, so the declaration is part of what the
     version is. Two studies whose only difference is a level are two versions.
     """
-    return [
-        _dump(treatment.spec()) for treatment in treatments_at(study, activity.key)
-    ]
+    return [_dump(treatment.spec()) for treatment in treatments_at(study, activity.key)]
 
 
 def _design_of(study: Study) -> dict[str, Any] | None:
@@ -314,6 +325,7 @@ def authoring_document(
     document is a pure function of the study: compiling twice gives identical bytes,
     which is what the reproducibility check in the compilation policy asks for.
     """
+
     def definition_id(key: str) -> str:
         return derive("activitydef", f"activity:{key}")
 
@@ -356,9 +368,7 @@ def authoring_document(
     return AuthoringDocument(
         study_id=study_id,
         title=title,
-        flow=FlowSpec(
-            entry_node_id=entry.node_id, nodes=[entry, *nodes, terminal]
-        ),
+        flow=FlowSpec(entry_node_id=entry.node_id, nodes=[entry, *nodes, terminal]),
         definitions=definitions,
         secret_requirements=[],
         code_packages=[],
@@ -788,9 +798,7 @@ async def compile_study(
     identity = study_digest(study)
     study_id = derive(_STUDY_ROLE, f"study:{identity.hex}")
     compiler = compiler_identity()
-    document = authoring_document(
-        study, study_id=study_id, derive=derive, title=title
-    )
+    document = authoring_document(study, study_id=study_id, derive=derive, title=title)
     source = await _stage(
         artifacts,
         document.model_dump(mode="json", exclude_none=True),
@@ -802,9 +810,7 @@ async def compile_study(
         new_upload_id=new_upload_id,
         now=now,
     )
-    report = validation_report(
-        study, fingerprint=source.digest, compiler=compiler
-    )
+    report = validation_report(study, fingerprint=source.digest, compiler=compiler)
     report_artifact = await _stage(
         artifacts,
         report.model_dump(mode="json", exclude_none=True),
@@ -903,9 +909,7 @@ async def compile_study(
         compiler=compiler,
         client=client_ref,
         server=server_ref,
-        provenance=_projection(
-            "mug.study.provenance-manifest", provenance_artifact
-        ),
+        provenance=_projection("mug.study.provenance-manifest", provenance_artifact),
     )
     scientific_artifact = await _stage(
         artifacts,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,10 +11,6 @@ from mug import Model, Study, Workspace
 from mug import Page as Words
 from mug.providers import ModelCall, ModelCompletion, Usage
 from tests.e2e_native.example_server import serving
-from tests.e2e_native.test_ts_client_browser import (
-    _BOOTSTRAP,  # pyright: ignore[reportPrivateUsage]
-    _assemble_web_root,  # pyright: ignore[reportPrivateUsage]
-)
 
 pytestmark = pytest.mark.e2e
 
@@ -35,15 +30,7 @@ async def _partner(call: ModelCall) -> ModelCompletion:
     )
 
 
-@pytest.mark.parametrize("client", ["javascript", "typescript"])
-def test_a_person_and_a_model_change_one_document(
-    page: Page, tmp_path: Path, client: str
-) -> None:
-    mounted = {}
-    if client == "typescript":
-        if not _BOOTSTRAP.exists():
-            pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-        mounted["web_root"] = _assemble_web_root(tmp_path)
+def test_a_person_and_a_model_change_one_document(page: Page) -> None:
     study = Study(
         Workspace(
             "plan",
@@ -53,7 +40,7 @@ def test_a_person_and_a_model_change_one_document(
         Words("end", "# Thank you"),
     )
 
-    with serving(study, **mounted) as url:
+    with serving(study) as url:
         page.goto(url)
         # The document is found by its label, as a screen reader finds it.
         box = page.get_by_label("The shared document")
@@ -71,5 +58,3 @@ def test_a_person_and_a_model_change_one_document(
         expect(box).to_have_value(
             "# Plan\n- by me\n- by partner\n- by partner", timeout=10_000
         )
-        page.screenshot(path=str(tmp_path / f"workspace-{client}.png"))
-        print("SCREENSHOT", tmp_path / f"workspace-{client}.png")

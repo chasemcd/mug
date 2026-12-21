@@ -1,7 +1,7 @@
 """The TypeScript twin's pinned contract digests match the Python contract.
 
-The participant client is written twice: once in JavaScript and once in TypeScript
-against a kernel twin. The twin refuses a peer-to-peer frame whose schema reference
+The participant client is written in TypeScript against a kernel twin. The twin
+refuses a peer-to-peer frame whose schema reference
 does not name the api-09 bundle it was built for, which is right -- a peer must be
 able to refuse a frame from a client built against a different contract.
 
@@ -36,8 +36,8 @@ _WIRE_FIELDS = (
 # been run over is a source file the participant never receives.
 _BUILT = (
     Path(__file__).resolve().parents[3]
-    / "ts"
-    / "dist-web"
+    / "mug"
+    / "webclient"
     / "client"
     / "p2pWireFields.js"
 )
@@ -64,15 +64,16 @@ def test_the_typescript_twin_pins_the_api09_bundle_it_is_built_against() -> None
     )
 
 
-@pytest.mark.skipif(not _BUILT.is_file(), reason="ts/dist-web is not built")
+@pytest.mark.skipif(not _BUILT.is_file(), reason="mug/webclient is not built")
 def test_the_client_the_browser_is_served_pins_the_same_bundle() -> None:
     """The built client agrees with its own source.
 
-    The browser is served ``dist-web``, not ``src``. A corrected source that was never
+    The browser is served ``mug/webclient``, not ``ts/src``. A corrected source that
+was never
     rebuilt is a correction no participant receives, and the failure looks exactly like
     the one the correction was for.
     """
     assert _pinned_in(_BUILT) == _pinned_in(_WIRE_FIELDS), (
-        "ts/dist-web is stale: it pins a different api-09 bundle from its own source. "
+        "mug/webclient is stale: it pins a different api-09 bundle from its source. "
         "Run `npm run build:web` in ts/."
     )

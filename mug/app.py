@@ -184,10 +184,10 @@ def _add_web_shell(
 ) -> None:
     """Serve the static client shell and its assets from ``web_root``.
 
-    The default root is the bundled JavaScript client. A deployment or a test may
-    point ``web_root`` at another built client (for example the TypeScript client
-    under ``ts/dist-web``); the directory must hold an ``index.html`` shell and the
-    assets it loads under ``/static``.
+    The default root is the client in ``mug/webclient``: the build of the
+    TypeScript source in ``ts/``. A deployment or a test may point ``web_root`` at
+    another client; the directory must hold an ``index.html`` shell and the assets
+    it loads under ``/static``.
     """
     app.mount("/static", _ShellFiles(directory=web_root), name="static")
 
@@ -200,7 +200,7 @@ def _add_web_shell(
         if login is None:
             return FileResponse(web_root / "index.html", headers=headers)
         # A signed-in person gets a button to sign out, at the end of the head
-        # that the two clients share.
+        # of the page.
         page = (web_root / "index.html").read_text(encoding="utf-8")
         return HTMLResponse(
             page.replace("</header>", _SIGN_OUT + "</header>"), headers=headers
@@ -889,9 +889,8 @@ def build_study_app(
     that game form and run at once, rather than one mesh at a time. With it unset the
     single matchmaker runs one mesh at a time (the default).
 
-    ``web_root`` selects the static client directory. It defaults to the bundled
-    JavaScript client; a deployment or a test may point it at another built client
-    (for example the TypeScript client under ``ts/dist-web``).
+    ``web_root`` selects the static client directory. It defaults to the client in
+    ``mug/webclient``, which is the build of the TypeScript source in ``ts/``.
 
     ``admission`` bounds what one process accepts: how many sessions at once, how
     fast one connection may send commands, and how large a frame may be. It defaults
@@ -922,17 +921,13 @@ def build_study_app(
     for a study started through ``build_app_from_env``.
     """
     if study is not None and not (browser_game or mesh_game or browser_p2p):
-        # shortcut: one browser program for each study, the first one written;
-        # upgrade when a study needs two different browser games.
+        # The study named each environment, and MUG writes the program of each
+        # browser game. The first one is what the application mounts; each game
+        # activity then runs its own (``study.programs``).
+        for plays in study.game_activities.values():
+            if mount_kind(plays) == "browser_game":
+                study.programs.setdefault(plays.key, browser_game_for(plays))
         program = next(iter(study.programs.values()), None)
-        named = [
-            plays
-            for plays in study.game_activities.values()
-            if mount_kind(plays) == "browser_game"
-        ]
-        if program is None and named:
-            # The study named the environment: MUG writes the program.
-            program = browser_game_for(named[0])
         if isinstance(program, BrowserGameSpec):
             browser_game = program
         elif isinstance(program, MeshGameSpec):

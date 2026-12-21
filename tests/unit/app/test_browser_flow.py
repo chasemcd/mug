@@ -323,31 +323,11 @@ def test_a_malformed_client_run_is_refused_without_advancing() -> None:
     assert error["category"] == "validation"
 
 
-def test_a_study_that_holds_its_browser_program_needs_nothing_beside_it() -> None:
-    """``Game(program=)`` is the same mount as ``browser_game=``."""
-    from mug import Game, Study
-
-    study = Study(Game("play", program=mountain_car_browser_spec()))
-    app = build_study_app(study=study, store=InMemoryStore(), gateway=Gateway())
-    with TestClient(app).websocket_connect("/ws") as socket:
-        assert socket.receive_json()["type"] == "handshake_ack"
-        preload = socket.receive_json()["delivery"]
-    assert preload["kind"] == "preload"
-    assert preload["manifest"]["source_bundle"]
-
-
-def test_a_program_and_an_environment_together_are_refused() -> None:
-    from mug import Game
-
-    with pytest.raises(ValueError, match="write one of the two"):
-        Game("play", "MountainCar-v0", program=mountain_car_browser_spec())
-
-
 def test_a_named_browser_game_gets_a_program_that_mug_writes() -> None:
     """The program has the environment and the drawing of the study, and it runs."""
     from examples.mountain_car.study import mountain_car_study
 
-    study = mountain_car_study(runs="browser")
+    study = mountain_car_study(client_side=True)
     app = build_study_app(study=study, store=InMemoryStore(), gateway=Gateway())
     with TestClient(app).websocket_connect("/ws") as socket:
         assert socket.receive_json()["type"] == "handshake_ack"
@@ -365,7 +345,8 @@ def test_a_named_browser_game_gets_a_program_that_mug_writes() -> None:
 
 
 def _uses_what_cannot_travel(surface: Any, step: Any) -> None:
-    surface.text(text=str(pytest.approx(1)), x=0, y=0, color="#000")
+    # MUG itself does not go to the browser, so a thing of MUG cannot travel.
+    surface.text(text=str(Gateway()), x=0, y=0, color="#000")
 
 
 def test_a_drawing_that_cannot_go_to_the_browser_is_refused_by_name() -> None:
@@ -375,10 +356,10 @@ def test_a_drawing_that_cannot_go_to_the_browser_is_refused_by_name() -> None:
         Game(
             "play",
             "MountainCar-v0",
-            runs="browser",
+            client_side=True,
             seats={"agent": Human()},
             render=_uses_what_cannot_travel,
         )
     )
-    with pytest.raises(ValueError, match="'pytest' cannot go to the browser"):
+    with pytest.raises(ValueError, match="'Gateway' cannot go to the browser"):
         build_study_app(study=study, store=InMemoryStore(), gateway=Gateway())

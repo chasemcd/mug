@@ -1,4 +1,4 @@
-"""End to end: a game and a conversation on one screen, in both clients (NS-06).
+"""End to end: a game and a conversation on one screen (NS-06).
 
 The server side of a composed activity is held by the unit tests: one interaction,
 two channels, one reader, and an anchor per message. None of that says the
@@ -21,9 +21,7 @@ It is not part of the fast unit gate; run it with ``pytest tests/e2e_native``
 
 from __future__ import annotations
 
-import shutil
 import socket as socketlib
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -49,12 +47,6 @@ from tests.support.chat import written_chat
 
 pytestmark = pytest.mark.e2e
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 
 _UUID = "019b6000-0000-7000-8000-{:012x}"
 _PARTNER_ACTOR = "actor_" + _UUID.format(0x700)
@@ -73,7 +65,7 @@ _WIDE_PICTURE = (840, 520)
 _TALL_PICTURE = (300, 1400)
 
 # The floor the game's pane is never made narrower than, and the floor and ceiling
-# of the conversation's rail. `app.css` and both clients carry the same three
+# of the conversation's rail. `app.css` and the client carry the same three
 # numbers.
 _GAME_FLOOR = 44 * 16
 _RAIL = 21 * 16
@@ -207,30 +199,8 @@ def _serve(web_root: Path | None, size: tuple[int, int] = _PICTURE) -> Iterator[
 
 @pytest.fixture
 def composed_url() -> Iterator[str]:
-    """Serve the composed study through the bundled JavaScript client."""
+    """Serve the composed study through the client."""
     yield from _serve(None)
-
-
-def _ts_client(tmp_path: Path) -> Path:
-    """Lay out the built TypeScript client so a server can serve it."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-    shutil.copy(_SHELL, tmp_path / "index.html")
-    shutil.copy(
-        _SHELL.parents[3] / "mug" / "webclient" / "app.css",
-        tmp_path / "app.css",
-    )
-    shutil.copytree(_DIST_WEB / "client", tmp_path / "client")
-    shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
-    return tmp_path
-
-
-@pytest.fixture
-def ts_composed_url(tmp_path: Path) -> Iterator[str]:
-    """Serve the same study through the TypeScript client instead."""
-    yield from _serve(_ts_client(tmp_path))
 
 
 @pytest.fixture
@@ -245,21 +215,9 @@ def wide_composed_url() -> Iterator[str]:
 
 
 @pytest.fixture
-def ts_wide_composed_url(tmp_path: Path) -> Iterator[str]:
-    """The same wide-picture study, through the TypeScript client."""
-    yield from _serve(_ts_client(tmp_path), _WIDE_PICTURE)
-
-
-@pytest.fixture
 def tall_composed_url() -> Iterator[str]:
     """Serve a study whose picture is taller than the pane it is drawn in."""
     yield from _serve(None, _TALL_PICTURE)
-
-
-@pytest.fixture
-def ts_tall_composed_url(tmp_path: Path) -> Iterator[str]:
-    """The same tall-picture study, through the TypeScript client."""
-    yield from _serve(_ts_client(tmp_path), _TALL_PICTURE)
 
 
 def _plays_and_talks(page: Page, url: str) -> None:
@@ -322,18 +280,11 @@ def _plays_and_talks(page: Page, url: str) -> None:
     expect(hint).to_contain_text("The game has the keyboard")
 
 
-def test_the_bundled_client_plays_and_talks_on_one_screen(
+def test_the_client_plays_and_talks_on_one_screen(
     page: Page, composed_url: str
 ) -> None:
-    """The shipped JavaScript client mounts both panes and shares the keyboard."""
+    """The client mounts both panes and shares the keyboard."""
     _plays_and_talks(page, composed_url)
-
-
-def test_the_typescript_client_plays_and_talks_on_one_screen(
-    page: Page, ts_composed_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _plays_and_talks(page, ts_composed_url)
 
 
 # The width of each pane, of the picture, and of the frame the two are laid out
@@ -491,46 +442,25 @@ def _the_picture_grows_back(page: Page, url: str) -> None:
     )
 
 
-def test_the_bundled_client_holds_the_pane_to_the_picture(
+def test_the_client_holds_the_pane_to_the_picture(
     page: Page, wide_composed_url: str
 ) -> None:
-    """The shipped JavaScript client gives the spare width to the conversation."""
+    """The client gives the spare width to the conversation."""
     _pane_hugs_the_picture(page, wide_composed_url)
 
 
-def test_the_typescript_client_holds_the_pane_to_the_picture(
-    page: Page, ts_wide_composed_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _pane_hugs_the_picture(page, ts_wide_composed_url)
-
-
-def test_the_bundled_client_puts_the_game_across_the_middle(
+def test_the_client_puts_the_game_across_the_middle(
     page: Page, composed_url: str
 ) -> None:
     """A picture under the floor still gets the pane across the page."""
     _the_game_is_the_middle_of_the_page(page, composed_url)
 
 
-def test_the_typescript_client_puts_the_game_across_the_middle(
-    page: Page, ts_composed_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _the_game_is_the_middle_of_the_page(page, ts_composed_url)
-
-
-def test_the_bundled_client_gives_the_picture_its_size_back(
+def test_the_client_gives_the_picture_its_size_back(
     page: Page, composed_url: str
 ) -> None:
     """A window made narrow and wide again leaves the picture where it started."""
     _the_picture_grows_back(page, composed_url)
-
-
-def test_the_typescript_client_gives_the_picture_its_size_back(
-    page: Page, ts_composed_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _the_picture_grows_back(page, ts_composed_url)
 
 
 def _a_tall_picture_settles(page: Page, url: str) -> None:
@@ -582,15 +512,8 @@ def _shape(page: Page) -> float:
     return float(read)
 
 
-def test_the_bundled_client_settles_a_picture_taller_than_its_pane(
+def test_the_client_settles_a_picture_taller_than_its_pane(
     page: Page, tall_composed_url: str
 ) -> None:
-    """The shipped JavaScript client fits it once and leaves it alone."""
+    """The client fits it once and leaves it alone."""
     _a_tall_picture_settles(page, tall_composed_url)
-
-
-def test_the_typescript_client_settles_a_picture_taller_than_its_pane(
-    page: Page, ts_tall_composed_url: str
-) -> None:
-    """The TypeScript client claims the same thing, so it is asked the same thing."""
-    _a_tall_picture_settles(page, ts_tall_composed_url)

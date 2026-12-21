@@ -257,8 +257,12 @@ def test_the_keys_a_participant_presses_change_what_they_see(page: Page) -> None
             if painted(page)["signature"] != still["signature"]:
                 moved = True
                 break
+        said = page.locator("#status").inner_text()
 
-    assert moved, "the participant pressed a key and nothing on the canvas moved"
+    assert moved, (
+        "the participant pressed a key and nothing on the canvas moved; the "
+        f"status line said {said!r}"
+    )
 
 
 @pytest.mark.parametrize(("name", "build", "colours"), EXAMPLES)

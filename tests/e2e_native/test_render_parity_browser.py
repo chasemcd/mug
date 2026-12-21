@@ -20,9 +20,7 @@ It is not part of the fast unit gate; run it with ``pytest tests/e2e_native``
 
 from __future__ import annotations
 
-import shutil
 import socket as socketlib
-import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -50,11 +48,6 @@ from mug.storage import InMemoryStore
 
 pytestmark = pytest.mark.e2e
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_TS_ROOT = _REPO_ROOT / "ts"
-_SHELL = _TS_ROOT / "src" / "client" / "index.html"
-_DIST_WEB = _TS_ROOT / "dist-web"
-_BOOTSTRAP = _DIST_WEB / "client" / "bootstrap.js"
 
 # The colour of the declared image and of the atlas frame the scene draws. The
 # atlas has a cyan frame and a yellow one; the scene draws the second.
@@ -97,25 +90,8 @@ def _serve(web_root: Path | None) -> Iterator[str]:
 
 @pytest.fixture
 def scene_url() -> Iterator[str]:
-    """Serve the conformance scene through the bundled JavaScript client."""
+    """Serve the conformance scene through the client."""
     yield from _serve(None)
-
-
-@pytest.fixture
-def ts_scene_url(tmp_path: Path) -> Iterator[str]:
-    """Serve the same scene through the TypeScript client."""
-    if subprocess.run(["which", "node"], capture_output=True).returncode != 0:
-        pytest.skip("node is not on the path")
-    if not _BOOTSTRAP.exists():
-        pytest.skip("ts/dist-web is not built; run `npm run build:web` in ts/")
-    shutil.copy(_SHELL, tmp_path / "index.html")
-    shutil.copy(
-        _SHELL.parents[3] / "mug" / "webclient" / "app.css",
-        tmp_path / "app.css",
-    )
-    shutil.copytree(_DIST_WEB / "client", tmp_path / "client")
-    shutil.copytree(_DIST_WEB / "kernel", tmp_path / "kernel")
-    yield from _serve(tmp_path)
 
 
 # The script that reads one pixel back off the canvas, as `#rrggbb`. Reading the
@@ -250,22 +226,9 @@ def _pixel_predicate(x: float, y: float, colour: str, *, equal: bool) -> str:
     """
 
 
-def test_the_bundled_client_renders_the_conformance_scene(
-    page: Page, scene_url: str
-) -> None:
-    """Parity fixture 8 through the shipped JavaScript client."""
+def test_the_client_renders_the_conformance_scene(page: Page, scene_url: str) -> None:
+    """Parity fixture 8 through the client."""
     _reach_the_scene(page, scene_url)
-    _every_primitive_drew(page)
-    _the_declared_assets_drew(page)
-    _depth_decided_what_covers_what(page)
-    _the_object_moved_and_then_went_away(page)
-
-
-def test_the_typescript_client_renders_the_conformance_scene(
-    page: Page, ts_scene_url: str
-) -> None:
-    """Parity fixture 8 through the TypeScript client, which claims the same."""
-    _reach_the_scene(page, ts_scene_url)
     _every_primitive_drew(page)
     _the_declared_assets_drew(page)
     _depth_decided_what_covers_what(page)

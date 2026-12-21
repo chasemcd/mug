@@ -21,7 +21,7 @@ today's keyword      is just
 ``chat``             not a game at all (``Chat``, an activity of its own)
 ===================  ============================================================
 
-So a study writes ``runs="server"`` or ``runs="browser"`` and a seating, and this
+So a study writes ``client_side=True`` or leaves it out, and a seating, and this
 module resolves the rest. There is also nothing left for two activities to disagree
 about: each is resolved on its own, so a practice round with one person and a real
 round with two are two mounts in one study rather than one mount used twice.
@@ -45,9 +45,11 @@ from mug.content.seats import (
     seat_name,
 )
 from mug.content.study import Conversation, GameActivity, Study
-from mug.game.browser import BrowserGameSpec
+from mug.game.browser import BrowserGameSpec, BrowserPartner
 from mug.game.browser_program import BrowserRefused, drawing_for, seating_for
-from mug.game.environments import bundle_for
+from mug.game.controllers import HeuristicController, OnnxController
+from mug.game.environments import bundle_for, imported_roots, pins_for
+from mug.game.runtime import hud_band
 from mug.game.spec import GameSpec
 from mug.game.standard import seated_env, solo_factory
 from mug.participant import ServerBotSeat, ServerGameSpec
@@ -169,7 +171,7 @@ def mount_for(plays: GameActivity, *, derived_id: DeriveId) -> Mount:
     raise MountRefused(
         f"the game {plays.key!r} seats {plays.people} people in their browsers, and "
         "the platform cannot yet write the browser program for two or more people. "
-        'Run this activity on the server (runs="server").'
+        "Run this activity on the server (take out client_side=True)."
     )
 
 
@@ -177,27 +179,40 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
     """Write the browser program of a game that one person plays in a browser.
 
     The other agents of the environment, if there are some, are each played by a
-    policy function that travels with the program.
+    partner that the browser runs: a function of the study, or an exported network.
     """
-    if plays.hud is not None or plays.scene is not None:
-        # shortcut: a drawing with no hud= and no scene=; add these when a
-        # browser study needs them.
-        raise MountRefused(
-            f"the game {plays.key!r} runs in a browser, and a browser game has no "
-            'hud= or scene= for now. Run it on the server (runs="server"), or take '
-            "these out."
-        )
     seating = ""
+    partner = None
     try:
         if len(plays.found.agents) > 1:
-            seating = seating_for(_the_person(plays), _policy_functions(plays))
-        drawing = drawing_for(plays.render)
+            functions, network = _partners(plays)
+            (person,) = [
+                agent
+                for agent, seat in _written(plays).items()
+                if isinstance(seat, Human)
+            ]
+            seating = seating_for(person, functions, network and network[0])
+            partner = network and _in_browser(plays, network[1])
+        drawing = drawing_for(
+            plays.render,
+            scene=plays.scene,
+            hud=plays.hud,
+            band=hud_band(plays.size)[1] if plays.hud is not None else 0.0,
+        )
     except BrowserRefused as why:
         raise MountRefused(f"the game {plays.key!r}: {why}") from why
+    # What the browser installs: what the environment imports, and what the
+    # partners and the drawing import.
+    pins, local = pins_for(imported_roots(seating + drawing))
+    if local:
+        raise MountRefused(
+            f"the game {plays.key!r} runs in a browser, and its program imports "
+            f"{', '.join(local)}, which a browser cannot install."
+        )
     return BrowserGameSpec(
         channel_key=CHANNEL,
         source_bundle=bundle_for(plays.env, plays.found) + seating + drawing,
-        requires=plays.found.requires,
+        requires=tuple(sorted({*plays.found.requires, *pins})),
         action_bindings=dict(plays.bindings),
         default_action=plays.idle_action,
         # shortcut: each participant gets the same first state; add a seed for
@@ -209,26 +224,65 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
         # The click says that the person is ready, so there is no countdown.
         start_button=plays.start_button,
         countdown_seconds=0 if plays.start_button else 3,
+        partner=partner or None,
     )
 
 
-def _policy_functions(plays: GameActivity) -> dict[Any, Any]:
-    """Return the function that plays each agent that the person does not play."""
-    found: dict[Any, Any] = {}
+def _partners(plays: GameActivity) -> tuple[dict[Any, Any], tuple[Any, Any] | None]:
+    """Return the function partner of each agent, and the agent that an exported
+    network plays with its controller (or None)."""
+    functions: dict[Any, Any] = {}
+    network: tuple[Any, Any] | None = None
+    people = 0
     for agent, seat in _written(plays).items():
+        controller = getattr(seat, "controller", None)
         if isinstance(seat, Human):
-            continue
-        policy = getattr(getattr(seat, "controller", None), "plain_policy", None)
-        if policy is None:
-            # shortcut: a function that decides each frame from the observation;
-            # an exported network (ONNX) in a named browser game is not written yet.
+            people += 1
+        elif isinstance(controller, HeuristicController):
+            functions[agent] = controller
+        elif isinstance(controller, OnnxController) and network is None:
+            network = (agent, controller)
+        else:
+            # shortcut: one exported network for each game, and no language
+            # model; add these when a browser study needs them.
             raise MountRefused(
                 f"the game {plays.key!r} runs in a browser, and the agent {agent!r} "
-                "must then be Bot(HeuristicController(function)), with no "
-                'decide_every= and no sees=. Or run it on the server (runs="server").'
+                "must then be a Bot with a function (HeuristicController) or with "
+                "an exported network (OnnxController), and one network at the "
+                "most. Or run it on the server (take out client_side=True)."
             )
-        found[agent] = policy
-    return found
+    if people != 1:
+        raise MountRefused(
+            f"the game {plays.key!r} runs in one browser and seats {people} people. "
+            "A game in one browser has one person."
+        )
+    return functions, network
+
+
+def _in_browser(plays: GameActivity, controller: OnnxController) -> BrowserPartner:
+    """Return what the browser needs to score the exported network of a partner."""
+    if controller.asset is None:
+        raise MountRefused(
+            f"the game {plays.key!r} runs in a browser, and the browser must then "
+            "get the model file of the partner. Declare the file as an asset of "
+            "the study and give its name: OnnxController(..., asset=NAME)."
+        )
+    if controller.sees is not None:
+        raise MountRefused(
+            f"the game {plays.key!r}: an exported network in a browser is scored "
+            "on the observation of its agent, and sees= is not used there."
+        )
+    return BrowserPartner(
+        model=controller.asset,
+        input_name=controller.input_name,
+        output_name=controller.output_name,
+        decide_every=controller.decide_every,
+        selection=controller.selection,
+        temperature=controller.temperature,
+        default_action=(
+            plays.idle_action if controller.between is None else controller.between
+        ),
+    )
 
 
 def mounts_for(study: Study, *, derived_id: DeriveId) -> dict[str, Mount]:
