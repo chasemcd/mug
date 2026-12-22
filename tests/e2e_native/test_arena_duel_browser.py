@@ -75,8 +75,7 @@ def _study() -> Study:
             render=render,
             assets=[
                 Asset(one.stem, str(one))
-                for kind in ("*.glb", "*.wav")
-                for one in DIST.glob(kind)
+                for one in [*DIST.glob("*.glb"), *DIST.parent.glob("sounds/*.mp3")]
             ],
             packages=[str(DIST / "mug_arena-0.1.0-py3-none-any.whl")],
             size=(480, 270),

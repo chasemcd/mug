@@ -59,6 +59,7 @@ RED, BLUE, NOBODY = "#b8383b", "#5885a2", "#d9d2c0"
 TEAMS = ("red", "blue")
 WAIST = 0.8  # the height where the body of a player stands on its legs
 STRIDE = 1.5  # how far a player goes in one step, in cells
+HEAL_EVERY = 150  # frames between two sounds of the same healing
 
 
 PEOPLE = ("red", "blue")  # the agents of the two people in a duel
@@ -81,7 +82,7 @@ class Match:
     CHANGES = (
         "state", "before", "time", "steps", "hit", "hurt", "turn", "aim", "jump",
         "fire", "winner", "won_at", "blasts", "deaths", "noises",
-        "walked",
+        "walked", "healed",
     )  # fmt: skip
 
     def __init__(self, people: list[int]) -> None:
@@ -107,6 +108,7 @@ class Match:
         # x, y, height, and the time.
         self.noises: list[list[Any]] = []
         self.walked = [0.0] * 4  # how far each player walked, in cells
+        self.healed = [-HEAL_EVERY] * 4  # when each player was last heard to heal
 
     def kept(self) -> dict[str, Any]:
         return {name: getattr(self, name) for name in self.CHANGES}
@@ -180,26 +182,35 @@ class Match:
 
         health, clip = PLAYER.index("health"), PLAYER.index("clip")
         rise, healing = PLAYER.index("rise"), PLAYER.index("healing")
+
+        def stands(one: list[Any]) -> bool:
+            return bool(one[2] <= self.floor(one[0], one[1]))
+
         for number, (old, new) in enumerate(zip(before, now, strict=True)):
             if old[health] <= 0:
                 if new[health] > 0:
                     self.noise("back", number, new[:3])
                 continue
             if new[health] > 0:
-                if old[rise] == 0 and new[rise] > 0:
+                # A step needs the ground: in the air a player can have no rise too.
+                stood, now_stands = stands(old), stands(new)
+                if stood and new[rise] > 0:
                     self.noise("jump", number, new[:3])
-                elif old[rise] < -100 and new[rise] == 0:
+                elif not stood and now_stands and old[rise] < -100:
                     self.noise("land", number, new[:3])
-                elif new[rise] == 0:
+                elif stood and now_stands:
                     east, north = new[0] - old[0], new[1] - old[1]
                     far = self.walked[number]
                     far += math.sqrt(east * east + north * north) / CELL
                     if int(far / STRIDE) > int(self.walked[number] / STRIDE):
-                        foot = "left" if int(far / STRIDE) % 2 else "right"
-                        self.noise(foot, number, new[:3])
+                        self.noise(f"step{int(far / STRIDE) % 6}", number, new[:3])
                     self.walked[number] = far
-                if new[healing] >= 0 and self.steps % 8 == 0:
-                    self.noise("heal", number, new[:3])
+                # The ray of a medic is always on. It heals only a player that is hurt.
+                mate = int(new[healing])
+                works = mate >= 0 and now[mate][health] > before[mate][health] > 0
+                if works and self.time - self.healed[number] >= HEAL_EVERY:
+                    self.healed[number] = self.time
+                    self.noise("heal", number, now[mate][:3])
             if new[health] <= 0:
                 self.deaths.append([*old[:3], number, 0])
                 self.noise("bricks", number, old[:3])
@@ -207,6 +218,16 @@ class Match:
                 self.noise("shot", number, old[:3])
             elif new[clip] > old[clip]:
                 self.noise("reload", number, hears=number)
+
+    def floor(self, x: float, y: float) -> float:
+        """Return the height of the ground at a place of the arena."""
+        from mug_arena import CELL, ORIGIN
+
+        ground = self.rules.floor
+        rows, columns = ground.shape
+        row = min(max(int((y - ORIGIN[1]) / CELL), 0), rows - 1)
+        column = min(max(int((x - ORIGIN[0]) / CELL), 0), columns - 1)
+        return float(ground[row, column])
 
     def noise(
         self, name: str, source: int, at: Any = (0, 0, 0), hears: int = -1
@@ -664,14 +685,14 @@ def draw_deaths(surface: Any, seen: Any) -> None:
 
 
 # How loud each sound is. A sound that is not in PLACED is heard the same everywhere.
+# The two feet have three sounds each, so that a run is not one sound again and again.
+STEPS = tuple(f"step{number}" for number in range(6))
 VOLUMES = {
-    "shot": 0.5, "blast": 0.9, "bricks": 0.9, "reload": 0.35, "hit": 0.35,
-    "hurt": 0.6, "capture": 0.5, "win": 0.6, "lose": 0.6, "left": 0.5, "right": 0.5,
-    "jump": 0.4, "land": 0.6, "heal": 0.2, "back": 0.4,
+    "shot": 0.6, "blast": 1.0, "bricks": 0.9, "reload": 0.4, "hit": 0.4,
+    "hurt": 0.6, "capture": 0.6, "win": 0.6, "lose": 0.6, "jump": 0.4,
+    "land": 0.6, "heal": 0.4, "back": 0.4, **dict.fromkeys(STEPS, 0.4),
 }  # fmt: skip
-PLACED = (
-    "shot", "blast", "bricks", "left", "right", "jump", "land", "heal", "back",
-)  # fmt: skip
+PLACED = ("shot", "blast", "bricks", "jump", "land", "heal", "back", *STEPS)
 
 
 def play_noises(surface: Any, seen: Any, player: int) -> None:
@@ -679,7 +700,11 @@ def play_noises(surface: Any, seen: Any, player: int) -> None:
     for number, name, hears, at in seen["noises"]:
         if hears in (-1, player):
             where = at if name in PLACED else None
-            surface.sound(number, name, at=where, volume=VOLUMES[name])
+            volume = VOLUMES[name]
+            # The steps of the others are quieter, or they sound like your own.
+            if name in STEPS and not number.endswith(f"-{player}"):
+                volume *= 0.4
+            surface.sound(number, name, at=where, volume=volume)
 
 
 CREAM, INK = "#f3e3c3", "#2b2622"
@@ -848,16 +873,15 @@ def render(surface: Any, step: Any) -> None:
 
 def arena_study(two_people: bool = False) -> Study:
     """Return the ordered activities one participant walks through."""
-    from examples.arena.art import people, sounds
+    from examples.arena.art import people
 
     built = Path(__file__).resolve().parent / "dist"
     package = built / "mug_arena-0.1.0-py3-none-any.whl"
     if not package.exists():
         raise FileNotFoundError(f"{package} is missing: run examples/arena/build.sh")
-    # These are quick to make, so they are new at each start.
+    # The bricks are quick to make, so they are new at each start.
     people.bricks(built)
-    sounds.build(built)
-    files = sorted([*built.glob("*.glb"), *built.glob("*.wav")])
+    files = sorted([*built.glob("*.glb"), *(built.parent / "sounds").glob("*.mp3")])
     return Study(
         Form(
             "consent",

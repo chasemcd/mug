@@ -5,6 +5,7 @@ These modules use ASD-STE100 Simplified Technical English.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import struct
@@ -185,7 +186,7 @@ def test_a_shot_and_a_death_are_heard_one_time_each(match: Any) -> None:
         heard |= {number: name for number, name, _, _ in scene(match)["noises"]}
     assert list(heard.values()).count("shot") == 1
     walked = {number: name for number, name in heard.items() if number.endswith("-0")}
-    assert not {"left", "right", "jump"} & set(walked.values())
+    assert not [one for one in walked.values() if one.startswith(("step", "jump"))]
     # Three seconds of walking with one jump.
     walked.clear()
     for frame in range(180):
@@ -194,9 +195,11 @@ def test_a_shot_and_a_death_are_heard_one_time_each(match: Any) -> None:
         walked |= {one: name for one, name, _, _ in noises if one.endswith("-0")}
     names = list(walked.values())
     assert names.count("jump") == names.count("land") == 1
-    assert (
-        names.count("left") >= 2 and abs(names.count("left") - names.count("right")) < 2
-    )
+    steps = [int(name[4:]) for name in names if name.startswith("step")]
+    assert len(steps) >= 4
+    assert all(b == (a + 1) % 6 for a, b in itertools.pairwise(steps))
+    # Between the jump and the landing there is no step.
+    assert names[names.index("jump") + 1] == "land"
     # The person stands in a rocket of the other team, with little health left.
     players, rockets, _ = parts(match.match.state, 4)
     players[0, 8] = 1
@@ -208,3 +211,28 @@ def test_a_shot_and_a_death_are_heard_one_time_each(match: Any) -> None:
         heard |= {number: name for number, name, _, _ in seen["noises"]}
     assert list(heard.values()).count("bricks") == 1
     assert [number for number, _, _ in seen["deaths"]] == [0]
+
+
+def test_healing_is_heard_only_when_it_gives_health(match: Any) -> None:
+    from mug_arena import PLAYER, parts
+
+    healing, health = PLAYER.index("healing"), PLAYER.index("health")
+
+    def heard_in(frames: int) -> int:
+        names: set[Any] = set()
+        held = False
+        for _ in range(frames):
+            match.step(STILL)
+            players = parts(match.match.state, 4)[0]
+            held |= players[1, healing] == 0
+            names |= {
+                (name, when)
+                for name, who, *_, when in match.match.noises
+                if name == "heal" and who == 1
+            }
+        assert held  # the ray of the medic is on the person in both cases
+        return len(names)
+
+    assert heard_in(60) == 0
+    parts(match.match.state, 4)[0][0, health] = 100
+    assert heard_in(60) == 1

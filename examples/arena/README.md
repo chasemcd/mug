@@ -23,7 +23,8 @@ arena changes.**
 | --- | --- |
 | `study.py` | The game for one person, the controls, the drawing, the pages |
 | `package/` | The Python package around the C rules. It has its own `sin`, `cos` and `atan2`, because the browser and the server must get the same last digit |
-| `art/` | Code that makes all the art: textures, the town, the players, the sounds. No file of Team Fortress 2 is used |
+| `art/` | Code that makes the art: textures, the town, the players. No file of Team Fortress 2 is used |
+| `sounds/` | Recorded sounds from the public domain. Its README names each source |
 
 ## Time
 
