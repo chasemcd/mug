@@ -232,7 +232,10 @@ export class ParticipantSession {
         const launch = endpoint.ticket
             ? '&ticket=' + encodeURIComponent(endpoint.ticket)
             : '';
-        return endpoint.wsBase + '/ws?resume_from=' + this.cursor + resume + launch;
+        const person = endpoint.participant
+            ? '&participant=' + encodeURIComponent(endpoint.participant)
+            : '';
+        return endpoint.wsBase + '/ws?resume_from=' + this.cursor + resume + launch + person;
     }
     connect() {
         if (this.stopped) {

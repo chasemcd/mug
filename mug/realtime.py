@@ -618,6 +618,9 @@ async def _serve_admitted(
     token = websocket.query_params.get("resume_token")
     if token is not None:
         session.state["resume_token"] = token
+    participant = websocket.query_params.get("participant")
+    if participant is not None:
+        session.state["participant"] = participant
     ticket = websocket.query_params.get("ticket")
     if ticket is not None:
         session.state["ticket"] = ticket

@@ -56,10 +56,11 @@ def test_two_cooks_share_a_kitchen_and_a_press_is_one_action(browser: Browser) -
     presses = {0: ["ArrowLeft", "w", "ArrowUp"] * 3, 1: ["ArrowRight", "w"] * 4}
     pages: list[Page] = []
     with serving(_study(), store=store) as address:
+        # Two windows of one browser are two people.
+        context = browser.new_context(viewport={"width": 900, "height": 700})
+        link = Impairment(latency_ms=120, jitter_ms=30, loss=0.05)
+        install_impairment(context, link, late_ms=60)
         for _ in presses:
-            context = browser.new_context(viewport={"width": 900, "height": 700})
-            link = Impairment(latency_ms=120, jitter_ms=30, loss=0.05)
-            install_impairment(context, link, late_ms=60)
             pages.append(context.new_page())
             pages[-1].goto(address)
         for page in pages:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timezone
@@ -66,7 +67,7 @@ from mug.kernel import (
 )
 from mug.kernel.refs import DeploymentRevisionRef, StudyVersionRef
 from mug.launch import provision_launch_ticket
-from mug.login import LoginGate
+from mug.login import PARTICIPANT_ID, LoginGate
 from mug.mounts import (
     CHANNEL,
     Mount,
@@ -182,7 +183,7 @@ _SIGN_OUT = (
 
 
 def _add_web_shell(
-    app: FastAPI, web_root: Path, login: LoginGate | None = None
+    app: FastAPI, web_root: Path, login: LoginGate | None, launch: bool
 ) -> None:
     """Serve the static client shell and its assets from ``web_root``.
 
@@ -199,6 +200,9 @@ def _add_web_shell(
         if login is not None and login.signed_in(request.cookies) is None:
             return RedirectResponse("/login")
         headers = {"cache-control": _REVALIDATE}
+        if login is None and not launch:
+            # Each window that opens the plain address is a new person.
+            return RedirectResponse("/" + str(uuid.uuid4()), headers=headers)
         if login is None:
             return FileResponse(web_root / "index.html", headers=headers)
         # A signed-in person gets a button to sign out, at the end of the head
@@ -206,6 +210,21 @@ def _add_web_shell(
         page = (web_root / "index.html").read_text(encoding="utf-8")
         return HTMLResponse(
             page.replace("</header>", _SIGN_OUT + "</header>"), headers=headers
+        )
+
+
+def _add_participant_page(app: FastAPI, web_root: Path) -> None:
+    """Serve the study to the participant that the address names: ``/<id>``.
+
+    This route matches each short address, so it is added after all the others.
+    """
+
+    @app.get("/{participant}")
+    async def study_page(participant: str) -> Response:  # pyright: ignore[reportUnusedFunction]
+        if PARTICIPANT_ID.fullmatch(participant) is None:
+            raise HTTPException(status_code=404, detail="not a participant ID")
+        return FileResponse(
+            web_root / "index.html", headers={"cache-control": _REVALIDATE}
         )
 
 
@@ -1059,7 +1078,7 @@ def build_study_app(
     )
     if login is not None:
         login.add_routes(app)
-    _add_web_shell(app, web_root or _WEB, login)
+    _add_web_shell(app, web_root or _WEB, login, require_launch)
     _add_assets(app, store, staged_assets)
     _add_export(app, store)
     _add_realtime(
@@ -1092,6 +1111,8 @@ def build_study_app(
         watch,
         login,
     )
+    if login is None and not require_launch:
+        _add_participant_page(app, web_root or _WEB)
     return app
 
 

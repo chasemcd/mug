@@ -34,6 +34,11 @@ from mug.kernel.refs import PublicHandle
 BLINDED_PROVIDERS = frozenset({"prolific", "mturk", "oidc", "institution", "contact"})
 
 
+def participant_artifact_id(visit_id: str) -> str:
+    """Return where the participant ID of the address of one visit is kept."""
+    return "artifact_" + visit_id.split("_", 1)[1]
+
+
 def blind_external_id(
     secret_key: bytes, provider: str, external_id: str
 ) -> PublicHandle:

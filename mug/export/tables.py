@@ -1,7 +1,9 @@
 """Write the recorded data of a study as CSV tables.
 
-Three files, each of which opens in a spreadsheet:
+These files, most of which open in a spreadsheet:
 
+- ``participants.csv``: one row for each visit with a participant ID in its
+  address. It names people, so do not share it with the other tables.
 - ``forms.csv``: one row for each answer to a question of a form.
 - ``steps.csv``: one row for each seat on each frame of a game. The
   ``observation`` column is empty unless the game records observations.
@@ -26,9 +28,11 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from mug.identity.linking import participant_artifact_id
 from mug.providers.examples import example_artifact_id
 from mug.storage import StorageError
 
+PARTICIPANTS = ("visit_id", "participant_id")
 FORMS = ("visit_id", "form", "question", "answer", "submitted_at")
 STEPS = (
     "visit_ids",
@@ -87,6 +91,7 @@ async def write_tables(
         for _, state in records
         if "visit_ids" in state and "cast" in state
     }
+    participants: list[list[Any]] = []
     forms: list[list[Any]] = []
     steps: list[list[Any]] = []
     messages: list[list[Any]] = []
@@ -94,8 +99,15 @@ async def write_tables(
     tools: list[list[Any]] = []
     examples: list[dict[str, Any]] = []
     rounds: dict[tuple[str, str], int] = {}
-    for _, state in records:
-        if "form_key" in state and "answers" in state:
+    for record_id, state in records:
+        if str(record_id).startswith("visitplan_"):
+            visit_id = str(state["visit_id"])
+            try:
+                named = await store.read_artifact(participant_artifact_id(visit_id))
+            except StorageError:
+                continue  # a study with a sign-in or a launch ticket
+            participants.append([visit_id, named.decode()])
+        elif "form_key" in state and "answers" in state:
             forms += await _form_rows(store, state)
         elif "trajectory" in state and "frame_count" in state:
             played = (str(state["interaction_id"]), str(state.get("activity_key", "")))
@@ -125,6 +137,7 @@ async def write_tables(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     tables: dict[str, tuple[tuple[str, ...], list[list[Any]]]] = {
+        "participants": (PARTICIPANTS, participants),
         "forms": (FORMS, forms),
         "steps": (STEPS, steps),
         "messages": (MESSAGES, messages),

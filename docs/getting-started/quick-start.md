@@ -106,12 +106,29 @@ write it as CSV tables:
 uv run mug data out
 ```
 
-This command writes three files that open in a spreadsheet:
+This command writes files that open in a spreadsheet:
 
+- `out/participants.csv`: the participant ID of each visit (see below).
 - `out/forms.csv`: one row for each answer to a question of a form.
 - `out/steps.csv`: one row for each frame of a game, with the action, the
   reward, and the seed of the episode.
 - `out/messages.csv`: one row for each message of a conversation.
+
+### Who took part
+
+The address of the study names the participant. When a person opens
+`http://127.0.0.1:8000`, MUG gives them a new ID (a UUID) and sends them to
+`http://127.0.0.1:8000/<ID>`, so two windows are two people. You can also choose
+the ID, and send each person their own address: `/alice`, or a `/` and then their
+Prolific ID. An ID has letters, digits, `-` and `_`, and at most 64 of them.
+
+- A person who opens their address again continues where they stopped. When you
+  change the study, they start again.
+- An ID is not a password: anyone who has the address can continue as that person.
+- `participants.csv` gives the ID of each `visit_id`. Leave this file out when you
+  share the data.
+
+A study with `login=Google()` or launch tickets does not use an ID in the address.
 
 ### Data to fine-tune a model
 

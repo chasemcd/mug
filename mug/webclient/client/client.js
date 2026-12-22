@@ -345,7 +345,10 @@ export class ParticipantClient {
                         void this.startNextRound();
                     }, this.assets);
                 },
-                onError: (message) => this.report('error: ' + message, false),
+                onError: (message) => this.report(message === 'command.revision_conflict'
+                    ? 'this participant is also in another window. For a new participant, open ' +
+                        location.origin
+                    : 'error: ' + message, false),
                 onClose: (socketEpoch) => {
                     var _a;
                     (_a = this.p2pEdge) === null || _a === void 0 ? void 0 : _a.disconnect(socketEpoch);

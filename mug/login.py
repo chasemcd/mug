@@ -30,6 +30,7 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import time
 import urllib.parse
@@ -43,6 +44,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from mug.gateway import Gateway
 from mug.identity import blind_external_id
+from mug.identity.linking import participant_artifact_id
 from mug.kernel import (
     CommandTypeRef,
     DataHandlingRef,
@@ -55,6 +57,9 @@ from mug.kernel import (
 )
 from mug.runtime import issue_token_command
 from mug.storage import ArtifactStore, StorageError, Store, stage_artifact
+
+# What a participant ID in the address can be, for example a Prolific ID.
+PARTICIPANT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 _COOKIE = "mug_login"
 _STATE_COOKIE = "mug_login_state"
@@ -162,6 +167,107 @@ async def google_claims(
     )
 
 
+def flow_of_person(store: Store, handle: str) -> str | None:
+    """Return the flow that this person has, or None for a new person."""
+    linked: Any = store.load_token(handle)
+    if not isinstance(linked, dict):
+        return None
+    flow_id = cast("dict[str, Any]", linked).get("flow_id")
+    return flow_id if isinstance(flow_id, str) else None
+
+
+async def _link(
+    gateway: Gateway, store: Store, handle: str, provider: str, flow_id: str
+) -> None:
+    """Record that the person with this handle has this flow."""
+    record = {
+        "flow_id": flow_id,
+        "provider": provider,
+        "external_subject_handle": handle,
+        "data_handling": _PII.model_dump(mode="json"),
+    }
+    idem = base64.urlsafe_b64encode(
+        hashlib.sha256(b"identity.login" + handle.encode()).digest()[:16]
+    )
+    envelope = WireCommandEnvelope.model_validate(
+        {
+            "schema": {
+                "name": "mug.command-envelope",
+                "version": 0,
+                "digest": _ZERO,
+            },
+            "protocol_version": "0.1.0",
+            "command": {"name": _LINK.name, "version": 0},
+            "request_id": gateway.new_id("request"),
+            "idempotency_key": "idem_" + idem.decode().rstrip("="),
+            "target": {"id": flow_id},
+            "payload": {
+                "schema": {
+                    "name": "mug.edge.payload",
+                    "version": 0,
+                    "digest": _ZERO,
+                },
+                "data": record,
+            },
+        }
+    )
+    context = gateway.mint(
+        envelope, principal=_SERVER, data_handling=_PII, handle=handle
+    )
+    await issue_token_command(
+        context,
+        command=_LINK,
+        new_state=record,
+        result=TypedObject(
+            schema=SchemaRef(
+                name="mug.login-link",
+                version=0,
+                digest=compute_digest(sorted(record)),
+            ),
+            data=record,
+        ),
+        store=store,
+    )
+
+
+async def _keep(store: Store, artifact_id: str, text: str) -> None:
+    """Keep what names a person, apart from the research records."""
+    await stage_artifact(
+        cast("ArtifactStore", store),
+        data=text.encode(),
+        media_type="text/plain",
+        new_artifact_id=lambda: artifact_id,
+        new_upload_id=lambda: "upload_" + artifact_id.split("_", 1)[1],
+        now=lambda: time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime()),
+        data_handling=_PII,
+    )
+
+
+# -- the participant ID in the address of the study ----------------------------
+
+
+def participant_handle(participant: str, study_digest: str) -> str:
+    """Return the handle under which one participant ID of one study is linked.
+
+    The study is part of it. When the author changes the study, the same ID starts
+    again: the steps that it was in are perhaps not there any more.
+    """
+    return blind_external_id(study_digest.encode(), "institution", participant)
+
+
+async def link_participant(
+    gateway: Gateway,
+    store: Store,
+    handle: str,
+    participant: str,
+    flow_id: str,
+    visit_id: str,
+) -> None:
+    """Record that this participant ID has this flow, and keep the ID."""
+    await _keep(store, participant_artifact_id(visit_id), participant)
+    await _link(gateway, store, handle, "url", flow_id)
+
+
 def email_artifact_id(flow_id: str) -> str:
     """Return where the email address of the participant of one flow is kept."""
     return "artifact_" + flow_id.split("_", 1)[1]
@@ -236,75 +342,11 @@ class LoginGate:
             return None
         return claims["handle"], claims.get("email")
 
-    def flow_of(self, handle: str) -> str | None:
-        """Return the flow that this account has, or None for a new person."""
-        linked: Any = self._store.load_token(handle)
-        if not isinstance(linked, dict):
-            return None
-        flow_id = cast("dict[str, Any]", linked).get("flow_id")
-        return flow_id if isinstance(flow_id, str) else None
-
     async def link(self, handle: str, email: str | None, flow_id: str) -> None:
         """Record that this account has this flow, and keep the email if asked."""
-        record = {
-            "flow_id": flow_id,
-            "provider": "google",
-            "external_subject_handle": handle,
-            "data_handling": _PII.model_dump(mode="json"),
-        }
-        idem = base64.urlsafe_b64encode(
-            hashlib.sha256(b"identity.login" + handle.encode()).digest()[:16]
-        )
-        envelope = WireCommandEnvelope.model_validate(
-            {
-                "schema": {
-                    "name": "mug.command-envelope",
-                    "version": 0,
-                    "digest": _ZERO,
-                },
-                "protocol_version": "0.1.0",
-                "command": {"name": _LINK.name, "version": 0},
-                "request_id": self._gateway.new_id("request"),
-                "idempotency_key": "idem_" + idem.decode().rstrip("="),
-                "target": {"id": flow_id},
-                "payload": {
-                    "schema": {
-                        "name": "mug.edge.payload",
-                        "version": 0,
-                        "digest": _ZERO,
-                    },
-                    "data": record,
-                },
-            }
-        )
-        context = self._gateway.mint(
-            envelope, principal=_SERVER, data_handling=_PII, handle=handle
-        )
-        await issue_token_command(
-            context,
-            command=_LINK,
-            new_state=record,
-            result=TypedObject(
-                schema=SchemaRef(
-                    name="mug.login-link",
-                    version=0,
-                    digest=compute_digest(sorted(record)),
-                ),
-                data=record,
-            ),
-            store=self._store,
-        )
+        await _link(self._gateway, self._store, handle, "google", flow_id)
         if self.keep_email and email is not None:
-            unique = flow_id.split("_", 1)[1]
-            await stage_artifact(
-                cast("ArtifactStore", self._store),
-                data=email.encode(),
-                media_type="text/plain",
-                new_artifact_id=lambda: "artifact_" + unique,
-                new_upload_id=lambda: "upload_" + unique,
-                now=lambda: time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime()),
-                data_handling=_PII,
-            )
+            await _keep(self._store, email_artifact_id(flow_id), email)
 
     # -- the pages -------------------------------------------------------------
 
@@ -416,6 +458,7 @@ async def participant_emails(store: Any) -> list[tuple[str, str]]:
 
 
 __all__ = [
+    "PARTICIPANT_ID",
     "Google",
     "LoginGate",
     "LoginRefused",

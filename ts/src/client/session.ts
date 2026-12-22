@@ -55,6 +55,8 @@ export interface Endpoint {
   wsBase: string;
   /** The launch ticket from the entry link, or null on an open study or a return. */
   ticket: string | null;
+  /** The participant ID in the address, or null when it has none. */
+  participant?: string | null;
 }
 
 /** The handshake acknowledgement the server sends when the session opens. */
@@ -584,7 +586,10 @@ export class ParticipantSession {
     const launch = endpoint.ticket
       ? '&ticket=' + encodeURIComponent(endpoint.ticket)
       : '';
-    return endpoint.wsBase + '/ws?resume_from=' + this.cursor + resume + launch;
+    const person = endpoint.participant
+      ? '&participant=' + encodeURIComponent(endpoint.participant)
+      : '';
+    return endpoint.wsBase + '/ws?resume_from=' + this.cursor + resume + launch + person;
   }
 
   private connect(): void {

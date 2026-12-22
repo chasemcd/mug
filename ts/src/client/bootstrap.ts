@@ -64,6 +64,7 @@ function bootstrap(): void {
     endpoint: {
       wsBase: scheme + '://' + location.host,
       ticket: new URLSearchParams(location.search).get('ticket'),
+      participant: location.pathname.slice(1) || null,
     },
     connect,
     store,

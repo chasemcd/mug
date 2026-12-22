@@ -66,6 +66,7 @@ from mug.content import (
 from mug.content.forms import read_answers, record_form_answers, recorded_answers
 from mug.content.plan import occurrence_id_for, spec_for
 from mug.content.players import Human
+from mug.content.publish import study_digest
 from mug.content.service import RecordAnswers
 from mug.content.treatments import (
     AnswerLookup,
@@ -157,7 +158,13 @@ from mug.kernel import (
     etag,
 )
 from mug.kernel.refs import DeploymentRevisionRef, StudyVersionRef
-from mug.login import LoginGate
+from mug.login import (
+    PARTICIPANT_ID,
+    LoginGate,
+    flow_of_person,
+    link_participant,
+    participant_handle,
+)
 from mug.nodes import ENDED, FRAME, INPUT, SEATED, Node, RemoteSeat, SeatRelay
 from mug.observability import log_line
 from mug.participant_chat import (
@@ -1446,7 +1453,8 @@ def build_establish(
     """Build the establish hook that resumes or opens the flow before handshake.
 
     With ``login``, only a signed-in person enters, and one account has one flow:
-    a person who signs in again continues the flow that the account has.
+    a person who signs in again continues the flow that the account has. An open
+    study does the same with the participant ID in the address, if there is one.
 
     On a reconnection that presents a ``resume_token``, it verifies the token
     under ``signing_key`` and, when the signature matches and the window holds,
@@ -1540,7 +1548,26 @@ def build_establish(
             # The account says which flow to continue, and the browser does not:
             # on a shared computer the browser can hold the flow of another person.
             session.state.pop("resume_token", None)
-            theirs = login.flow_of(who[0])
+            theirs = flow_of_person(store, who[0])
+            if theirs is not None:
+                session.state["resume_token"] = _return_token(signing_key, theirs)
+        # The ID in the address says who this is. The token does not: all the
+        # windows of a browser share it, and each window can be another person.
+        participant = session.state.get("participant")
+        handle = None
+        if isinstance(participant, str) and login is None and not launch:
+            if PARTICIPANT_ID.fullmatch(participant) is None:
+                raise SessionRejected(
+                    "schema.validation_failed",
+                    "validation",
+                    "the participant ID in the address is not valid",
+                )
+            handle = participant_handle(
+                participant,
+                study_digest(session.state["study"]).hex,
+            )
+            session.state.pop("resume_token", None)
+            theirs = flow_of_person(store, handle)
             if theirs is not None:
                 session.state["resume_token"] = _return_token(signing_key, theirs)
         token = session.state.get("resume_token")
@@ -1575,6 +1602,15 @@ def build_establish(
             return extra
         if login is not None and who is not None:
             await login.link(who[0], who[1], flow_id)
+        if handle is not None:
+            await link_participant(
+                gateway,
+                store,
+                handle,
+                cast("str", participant),
+                flow_id,
+                cast("str", session.state["visit_id"]),
+            )
         return {**extra, "resume_token": _return_token(signing_key, flow_id)}
 
     return establish
