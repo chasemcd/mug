@@ -113,6 +113,11 @@ def _playing(
                     "Waiting for another player...", exact=True
                 )
                 waiting.wait_for(timeout=60_000)
+                # The countdown is for two: it starts when the other person is here.
+                time.sleep(1)
+                shown = pages[0].locator("canvas.canvas").locator("..").inner_text()
+                assert "Waiting for another player..." in shown
+                assert not re.search(r"^[123]$", shown, re.MULTILINE)
         for page in pages:
             page.wait_for_function(
                 "document.querySelector('#status').textContent.includes('is running')",

@@ -247,7 +247,22 @@ export function createMeshExecutor(config) {
             }
             await sleep(READY_REPEAT_MS);
         }
-        (_c = config.onRunning) === null || _c === void 0 ? void 0 : _c.call(config);
+        // A player that did not hear the mark yet is still at the wait above, so it
+        // repeats until the countdown ends.
+        let counting = true;
+        const counted = Promise.resolve((_c = config.onEveryoneHere) === null || _c === void 0 ? void 0 : _c.call(config)).then(() => {
+            counting = false;
+        });
+        while (counting && !settled) {
+            for (const channel of channels) {
+                channel.send(mark);
+            }
+            await sleep(READY_REPEAT_MS);
+        }
+        if (settled) {
+            throw new Error('the peer game stopped before it started');
+        }
+        await counted;
         status(manifest.controls
             ? 'the peer game is running: click it to use the mouse'
             : 'the peer game is running');

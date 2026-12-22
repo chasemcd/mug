@@ -309,7 +309,9 @@ export class PeerMesh {
         this.resolveReady(channels);
     }
     connectionChanged(leg) {
-        if (['closed', 'failed', 'disconnected'].includes(leg.connection.connectionState)) {
+        // Not 'disconnected': a connection often comes back from that by itself, and the
+        // browser reports 'failed' when it does not.
+        if (['closed', 'failed'].includes(leg.connection.connectionState)) {
             this.fail(new Error('P2P connection ' + leg.connection.connectionState));
         }
     }

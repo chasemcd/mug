@@ -85,6 +85,8 @@ function bootstrap(): void {
       },
       onError: (message) => {
         status.textContent = 'peer mesh failed: ' + message;
+        // The status line soon says something else, so keep the reason here.
+        console.error('peer mesh failed: ' + message);
       },
     },
   });

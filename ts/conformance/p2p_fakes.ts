@@ -214,6 +214,14 @@ export class FakeConnection implements MeshPeerConnection {
     this.stateHandler?.();
   }
 
+  /** A short gap in the connection, which the browser reports and then repairs. */
+  hiccup(): void {
+    this.connectionState = 'disconnected';
+    this.stateHandler?.();
+    this.connectionState = 'connected';
+    this.stateHandler?.();
+  }
+
   fail(): void {
     this.connectionState = 'failed';
     this.stateHandler?.();

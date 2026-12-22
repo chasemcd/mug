@@ -912,7 +912,6 @@ export class ParticipantClient {
         }
         this.waitingCover = this.showLoading('Waiting for another player...');
         this.report('waiting for another player...', true);
-        await this.countdown(delivery.countdown);
     }
     meshExecutor() {
         const executor = createMeshExecutor({
@@ -926,7 +925,12 @@ export class ParticipantClient {
             untilFrame: screenFrame,
             renderer: () => this.renderer,
             onStatus: (text) => this.report(text, true),
-            onRunning: () => { var _a; return (_a = this.waitingCover) === null || _a === void 0 ? void 0 : _a.remove(); },
+            onEveryoneHere: () => {
+                var _a, _b;
+                (_a = this.waitingCover) === null || _a === void 0 ? void 0 : _a.remove();
+                this.report('the match is about to start', true);
+                return this.countdown((_b = this.meshManifest) === null || _b === void 0 ? void 0 : _b.countdown_seconds);
+            },
             onError: (message) => this.report('peer game failed: ' + message, false),
         });
         // A game that stopped waits for nobody.

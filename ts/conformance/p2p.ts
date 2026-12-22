@@ -183,6 +183,13 @@ async function testTwoPeerOrderingAndValidation(): Promise<void> {
   const [firstChannels, secondChannels] = await Promise.all([firstOpen, secondOpen]);
   assert.equal(firstChannels.size, 1);
   assert.equal(secondChannels.size, 1);
+  for (const pair of network.pairs.values()) {
+    pair.allConnections().forEach((connection) => connection.hiccup());
+    assert.ok(
+      pair.allConnections().every((connection) => connection.closeCalls === 0),
+      'a short gap in the connection does not end the match',
+    );
+  }
 
   for (const source of members) {
     const kinds = network.sent
