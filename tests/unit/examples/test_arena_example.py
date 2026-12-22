@@ -281,3 +281,23 @@ def test_nobody_goes_through_a_wall(match: Any) -> None:
     # A place that is a little inside a wall comes out of it.
     x, y, z = float(column) + 0.1, row + 0.5, ground[row, column - 1] / CELL
     assert out_of_walls(x, y, z, 0.2)[0] == pytest.approx(column - 0.2, abs=1e-5)
+
+
+def test_each_rocket_ends_in_a_blast(match: Any) -> None:
+    from mug_arena import parts
+
+    ends = blasts = 0
+    flew: set[int] = set()
+    for frame in range(1200):
+        # Look down, and fire at the ground from many heights.
+        aim = {5: -0.5, 400: 0.2, 800: 0.15}.get(frame, 0.0)
+        match.step({**STILL, "fire": 1, "aim": aim, "jump": int(frame % 70 == 0)})
+        rockets = parts(match.match.state, 4)[1][:4]
+        flies = {n for n in range(4) if rockets[n, 6] > 0}
+        ends += len(flew - flies)
+        flew = flies
+        blasts += sum(
+            name == "blast" and who < 4 and when == match.match.time
+            for name, who, *_, when in match.match.noises
+        )
+    assert blasts >= ends > 5

@@ -232,8 +232,9 @@ class Match:
                 won = self.winner == player // 2
                 self.noise("win" if won else "lose", player, hears=player)
         for number, (old, new) in enumerate(zip(old_rockets, rockets, strict=True)):
-            # The arena leaves a rocket that exploded at the place of its blast.
-            if new[6] == 0 and tuple(new[:3]) != tuple(old[:3]):
+            # The arena leaves a rocket that exploded at the place of its blast. It can
+            # be where it was before. A new rocket can also explode in its first step.
+            if new[6] == 0 and (old[6] > 0 or tuple(new[:3]) != tuple(old[:3])):
                 self.blasts.append([*new[:3].tolist(), 0])
                 self.noise("blast", number, new[:3].tolist())
 
