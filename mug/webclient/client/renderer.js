@@ -28,6 +28,10 @@
  * placeholder: an environment must not be able to silently render a missing sprite.
  */
 import { Scene3D, isSolid } from './scene3d.js';
+import { Sounds } from './sounds.js';
+function isSound(command) {
+    return command.op === 'sound';
+}
 /**
  * How small a line of text may be shrunk to fit. Below this nobody can read it,
  * so it is better to run past the edge and be seen to be wrong.
@@ -59,6 +63,7 @@ class Canvas2DRenderer {
         this.animating = false;
         // The 3D picture behind this one. It is made when a 3D command first arrives.
         this.solid = null;
+        this.sounds = null;
         this.sentImage = null;
         const ctx = canvas.getContext('2d');
         if (ctx === null) {
@@ -101,7 +106,7 @@ class Canvas2DRenderer {
             : value * Math.max(this.width, this.height);
     }
     draw(packet) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d, _e;
         if (packet.keyframe) {
             // A keyframe is the whole scene, so nothing survives it that is not in it.
             this.objects.clear();
@@ -114,8 +119,13 @@ class Canvas2DRenderer {
             (_a = this.solid) !== null && _a !== void 0 ? _a : (this.solid = new Scene3D(this.canvas, (_b = this.options.addressOf) !== null && _b !== void 0 ? _b : (() => null), (_c = this.options.onTrouble) !== null && _c !== void 0 ? _c : (() => undefined)));
             this.solid.draw(solid);
         }
+        const sounds = packet.commands.filter(isSound);
+        if (sounds.length > 0 || this.sounds !== null) {
+            (_d = this.sounds) !== null && _d !== void 0 ? _d : (this.sounds = new Sounds((_e = this.options.addressOf) !== null && _e !== void 0 ? _e : (() => null)));
+            this.sounds.play(sounds, solid.find((one) => one.op === 'eyes'));
+        }
         for (const command of packet.commands) {
-            if (isSolid(command)) {
+            if (isSolid(command) || isSound(command)) {
                 continue;
             }
             // Every identified object is tracked, then kept or redrawn. Tweening used to

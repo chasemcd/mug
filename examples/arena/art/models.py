@@ -214,7 +214,6 @@ class Model:
         body = struct.pack("<II", len(text), 0x4E4F534A) + text
         body += struct.pack("<II", len(data), 0x004E4942) + data
         path.write_bytes(struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body)
-        print(f"{path.name}: {len(body) / 1e6:.2f} MB")
 
 
 def flat(corners: Any) -> Any:

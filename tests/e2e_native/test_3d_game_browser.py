@@ -12,13 +12,16 @@ import json
 import struct
 import sys
 import time
+import wave
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
+import gymnasium
 import pytest
 from example_server import serving
+from gymnasium import spaces
 from playwright.sync_api import BrowserType, Page
 
 from examples.room3d.study import Room, controls, render
@@ -297,3 +300,68 @@ def test_a_package_file_and_a_model_file_of_the_study_reach_the_browser(
     assert red > 2_000 and blue > 2_000
     assert reds(later) == 0  # the animation took the model out of the picture
     assert episode["verification"] == "deterministic"
+
+
+class Bell(gymnasium.Env[Any, Any]):
+    """Three events, each of them on the screen for 30 frames."""
+
+    metadata: ClassVar[dict[str, Any]] = {"render_fps": 60}
+    observation_space = spaces.Box(0, 1000, (1,))
+    action_space = spaces.Discrete(2)
+
+    def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
+        self.time = 0
+        return [0.0], {}
+
+    def step(self, action: Any) -> Any:
+        self.time += 1
+        return [float(self.time)], 0.0, self.time >= 120, False, {}
+
+
+def bell() -> Any:
+    return Bell()
+
+
+def nothing(keys: Any, mouse: Any) -> int:
+    return 0
+
+
+def ring(surface: Any, step: Any) -> None:
+    surface.rect(x=0, y=0, w=1, h=1, color="#ffffff")
+    surface.sound(f"bell-{int(step.observation[0]) // 40}", "bell", at=(1, 0, 0))
+
+
+def test_a_sound_plays_one_time_for_each_event(screen: Page, tmp_path: Path) -> None:
+    file = tmp_path / "bell.wav"
+    with wave.open(str(file), "wb") as sound:
+        sound.setparams((1, 2, 8000, 0, "NONE", ""))
+        sound.writeframes(b"\x00\x10" * 800)
+    screen.add_init_script(
+        """window.played = [];
+        const start = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function () {
+          window.played.push([this.buffer.duration, this.context.state]);
+          return start.call(this);
+        };"""
+    )
+    study = Study(
+        Game(
+            "bell",
+            bell,
+            client_side=True,
+            seats={"agent": Human()},
+            controls=nothing,
+            render=ring,
+            assets=[Asset("bell", str(file))],
+            size=(400, 300),
+            start_button=True,
+        ),
+        Words("end", "The end."),
+    )
+    with serving(study) as address:
+        screen.goto(address)
+        screen.get_by_role("button", name="Play").click(timeout=120_000)
+        screen.get_by_text("The end.").wait_for(timeout=60_000)
+        played = screen.evaluate("window.played")
+    # Frames 0-39, 40-79 and 80-119, and the last frame.
+    assert played == [[pytest.approx(0.1), "running"]] * 4

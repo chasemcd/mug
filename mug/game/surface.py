@@ -475,8 +475,23 @@ class Surface:
         how wide the camera sees from top to bottom, in degrees."""
         self._solid("eyes", "eyes", at=at, yaw=yaw, pitch=pitch, fov=fov)
 
+    def sound(
+        self,
+        object_id: str,
+        name: str,
+        *,
+        at: _Place | None = None,
+        volume: _Number = 1,
+    ) -> None:
+        """Play a sound file one time. ``name`` is the name of a declared asset (a
+        ``.wav``, ``.mp3`` or ``.ogg`` file). The sound starts on the first frame that
+        has this ``object_id``, and it is not started again while the frames have it.
+        So give each event its own id, and keep the command for some frames. With
+        ``at``, the sound comes from that place in the 3D world."""
+        self._solid("sound", object_id, name=name, at=at, strength=volume)
+
     def _solid(self, op: str, object_id: str, **fields: Any) -> None:
-        """Add one 3D command. It is sent again on each frame."""
+        """Add one 3D command or sound. It is sent again on each frame."""
         try:
             command = SurfaceCommand(
                 op=op,  # pyright: ignore[reportArgumentType]
@@ -484,10 +499,10 @@ class Surface:
                 **_present(fields),
             )
         except ValueError as why:
-            # shortcut: a game on the server has no 3D commands in its frozen
-            # record; add them to the record when a server game needs 3D.
+            # shortcut: a game on the server has no 3D commands and no sounds in its
+            # frozen record; add them to the record when a server game needs them.
             raise NotImplementedError(
-                "A 3D drawing works only in a game with client_side=True."
+                "A 3D drawing or a sound works only in a game with client_side=True."
             ) from why
         self._ephemeral.append(command)
 

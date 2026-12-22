@@ -58,6 +58,7 @@ SENSITIVITY = 0.002
 RED, BLUE, NOBODY = "#b8383b", "#5885a2", "#d9d2c0"
 TEAMS = ("red", "blue")
 WAIST = 0.8  # the height where the body of a player stands on its legs
+STRIDE = 1.5  # how far a player goes in one step, in cells
 
 
 PEOPLE = ("red", "blue")  # the agents of the two people in a duel
@@ -79,7 +80,8 @@ class Match:
     # Everything that changes in a match, so a frame can be played again.
     CHANGES = (
         "state", "before", "time", "steps", "hit", "hurt", "turn", "aim", "jump",
-        "fire", "winner", "won_at", "blasts",
+        "fire", "winner", "won_at", "blasts", "deaths", "noises",
+        "walked",
     )  # fmt: skip
 
     def __init__(self, people: list[int]) -> None:
@@ -100,6 +102,11 @@ class Match:
         self.jump, self.fire = [0 for _ in self.people], [0 for _ in self.people]
         self.winner, self.won_at = -1, 0
         self.blasts: list[list[float]] = []  # x, y, height, age in frames
+        self.deaths: list[list[float]] = []  # x, y, height, player, age in frames
+        # What was heard: the sound, who made it, who hears it (-1 is everybody),
+        # x, y, height, and the time.
+        self.noises: list[list[Any]] = []
+        self.walked = [0.0] * 4  # how far each player walked, in cells
 
     def kept(self) -> dict[str, Any]:
         return {name: getattr(self, name) for name in self.CHANGES}
@@ -112,6 +119,8 @@ class Match:
         """Play one frame with the action of each person."""
         self.time += 1
         self.blasts = [[*at, age + 1] for *at, age in self.blasts if age < 32]
+        self.deaths = [[*one, age + 1] for *one, age in self.deaths if age < 180]
+        self.noises = [one for one in self.noises if self.time - one[-1] < 30]
         for who, action in enumerate(actions):
             self.hit[who] = max(0, self.hit[who] - 1)
             self.hurt[who] = max(0, self.hurt[who] - 1)
@@ -142,17 +151,67 @@ class Match:
         self.winner = self.rules.step(self.state, commands)
         old_players, old_rockets, _ = parts(self.before, 4)
         players, rockets, _ = parts(self.state, 4)
+        self.happened(old_players.tolist(), players.tolist())
+        points_before, points = parts(self.before, 4)[2], parts(self.state, 4)[2]
+        for number, (old, new) in enumerate(zip(points_before, points, strict=True)):
+            if new[0] != old[0]:
+                self.noise("capture", number)
         lost = (old_players - players)[:, PLAYER.index("health")].tolist()
         for who, player in enumerate(self.people):
             if lost[player] > 0:
                 self.hurt[who] = 20
+                self.noise("hurt", player, hears=player)
             other = 2 - player // 2 * 2  # the soldier of the other team
             if max(lost[other : other + 2]) > 0:  # a medic hurts nobody
                 self.hit[who] = 12
-        for old, new in zip(old_rockets, rockets, strict=True):
+                self.noise("hit", player, hears=player)
+            if self.winner >= 0:
+                won = self.winner == player // 2
+                self.noise("win" if won else "lose", player, hears=player)
+        for number, (old, new) in enumerate(zip(old_rockets, rockets, strict=True)):
             # The arena leaves a rocket that exploded at the place of its blast.
             if new[6] == 0 and tuple(new[:3]) != tuple(old[:3]):
                 self.blasts.append([*new[:3].tolist(), 0])
+                self.noise("blast", number, new[:3].tolist())
+
+    def happened(self, before: list[Any], now: list[Any]) -> None:
+        """Remember what the players did that makes a sound, and who died."""
+        from mug_arena import CELL, PLAYER
+
+        health, clip = PLAYER.index("health"), PLAYER.index("clip")
+        rise, healing = PLAYER.index("rise"), PLAYER.index("healing")
+        for number, (old, new) in enumerate(zip(before, now, strict=True)):
+            if old[health] <= 0:
+                if new[health] > 0:
+                    self.noise("back", number, new[:3])
+                continue
+            if new[health] > 0:
+                if old[rise] == 0 and new[rise] > 0:
+                    self.noise("jump", number, new[:3])
+                elif old[rise] < -100 and new[rise] == 0:
+                    self.noise("land", number, new[:3])
+                elif new[rise] == 0:
+                    east, north = new[0] - old[0], new[1] - old[1]
+                    far = self.walked[number]
+                    far += math.sqrt(east * east + north * north) / CELL
+                    if int(far / STRIDE) > int(self.walked[number] / STRIDE):
+                        foot = "left" if int(far / STRIDE) % 2 else "right"
+                        self.noise(foot, number, new[:3])
+                    self.walked[number] = far
+                if new[healing] >= 0 and self.steps % 8 == 0:
+                    self.noise("heal", number, new[:3])
+            if new[health] <= 0:
+                self.deaths.append([*old[:3], number, 0])
+                self.noise("bricks", number, old[:3])
+            elif new[clip] < old[clip]:
+                self.noise("shot", number, old[:3])
+            elif new[clip] > old[clip]:
+                self.noise("reload", number, hears=number)
+
+    def noise(
+        self, name: str, source: int, at: Any = (0, 0, 0), hears: int = -1
+    ) -> None:
+        self.noises.append([name, source, hears, *at, self.time])
 
     def won_now(self) -> bool:
         return self.winner >= 0 and self.time == self.won_at
@@ -266,6 +325,54 @@ def duel() -> Any:
     return Duel()
 
 
+def fallen_bricks(floor: Any, death: list[float]) -> list[Any]:
+    """Return the bricks of a player that died: colour, place, yaw and pitch of each.
+
+    ``floor(x, y)`` is the height of the ground. All is in cells and seconds. The
+    path of a brick follows from its number, so nothing but the death is remembered.
+    """
+    x, y, z, number, age = death
+    second = age / 60
+    team = TEAMS[int(number) // 2]
+    # A medic has a light coat.
+    body = ("skin", team, "skin") if number % 2 else (team, team, "skin")
+    bricks = []
+    for one in range(30):
+        # Boots at the bottom, then the body, then the head.
+        tall = 0.1 + 1.6 * one / 30
+        color = "dark" if one < 7 else "skin" if one > 25 else body[one % 3]
+        way = one * 2.4 + number
+        east, north = math.cos(way), math.sin(way)
+        fast, up = 1.2 + 0.75 * (one * 7 % 5), 2.5 + 1.1 * (one * 3 % 4)
+
+        def flight(ground: float, up: float = up, tall: float = tall) -> float:
+            """How many seconds the brick flies before it is on the ground."""
+            return (up + math.sqrt(up * up + 22 * max(0, tall - ground))) / 11
+
+        # It goes out until a wall stops it, then falls to the ground there.
+        far, end = 0.0, fast * flight(0)
+        while far < end and floor(
+            x + (far + 0.3) * east, y + (far + 0.3) * north
+        ) < z + min(0.6, tall):
+            far += 0.3
+        far = min(far, end)
+        ground = min(0.0, floor(x + far * east, y + far * north) - z) + 0.06
+        lands = flight(ground)
+        if second < lands:
+            high = tall + up * second - 5.5 * second * second
+        else:
+            # One small jump, then it lies there. At the end it goes into the ground.
+            after, jump = second - lands, 0.3 * (11 * lands - up)
+            high = max(ground, ground + jump * after - 5.5 * after * after)
+            high -= max(0, second - 2.5) * 0.5
+        out = min(fast * second, far)
+        # A number of full turns, so that the brick lies flat when it lands.
+        turned = min(1, second / lands) * 2 * math.pi * (1 + one % 2)
+        at = (x + out * east, y + out * north, z + high)
+        bricks.append((color, at, way + turned, turned))
+    return bricks
+
+
 def scene(env: Any) -> dict[str, Any]:
     """Give what the picture needs, with places in the units of the 3D model (one
     unit is one cell of the map)."""
@@ -316,8 +423,24 @@ def scene(env: Any) -> dict[str, Any]:
             way = [one["v" + axis] / fast for axis in "xyz"]
             flown = (one["live"] - fast * back) / CELL
             rockets.append((number, place(*at), way, flown))
+
+    ground = match.rules.floor
+
+    def floor(x: float, y: float) -> float:
+        rows, columns = ground.shape
+        row, column = min(max(int(y), 0), rows - 1), min(max(int(x), 0), columns - 1)
+        return float(ground[row, column]) / CELL
+
     return {
         "players": players,
+        "deaths": [
+            (int(number), age, fallen_bricks(floor, [*place(*at), number, age]))
+            for *at, number, age in match.deaths
+        ],
+        "noises": [
+            (f"{name}-{when}-{source}", name, hears, place(*at))
+            for name, source, hears, *at, when in match.noises
+        ],
         "rockets": rockets,
         "blasts": [(*place(*at), age) for *at, age in match.blasts],
         "points": now_points.tolist(),
@@ -521,6 +644,44 @@ def draw_shots(surface: Any, seen: Any, player: int) -> None:
             )  # fmt: skip
 
 
+def draw_deaths(surface: Any, seen: Any) -> None:
+    """Draw the players that died: a flash, and then their bricks."""
+    for number, age, bricks in seen["deaths"]:
+        if age < 8:
+            x, y, z = bricks[15][1]
+            surface.sphere(
+                f"pop-{number}",
+                at=(x, y, z),
+                radius=0.5 + 0.12 * age,
+                color="#fff3d0",
+                alpha=round(0.8 - 0.1 * age, 2),
+                glow=True,
+            )
+        for one, (color, at, yaw, pitch) in enumerate(bricks):
+            surface.model(
+                f"brick-{number}-{one}", f"brick-{color}", at=at, yaw=yaw, pitch=pitch
+            )
+
+
+# How loud each sound is. A sound that is not in PLACED is heard the same everywhere.
+VOLUMES = {
+    "shot": 0.5, "blast": 0.9, "bricks": 0.9, "reload": 0.35, "hit": 0.35,
+    "hurt": 0.6, "capture": 0.5, "win": 0.6, "lose": 0.6, "left": 0.5, "right": 0.5,
+    "jump": 0.4, "land": 0.6, "heal": 0.2, "back": 0.4,
+}  # fmt: skip
+PLACED = (
+    "shot", "blast", "bricks", "left", "right", "jump", "land", "heal", "back",
+)  # fmt: skip
+
+
+def play_noises(surface: Any, seen: Any, player: int) -> None:
+    """Play what the person hears. A sound of the world comes from its place."""
+    for number, name, hears, at in seen["noises"]:
+        if hears in (-1, player):
+            where = at if name in PLACED else None
+            surface.sound(number, name, at=where, volume=VOLUMES[name])
+
+
 CREAM, INK = "#f3e3c3", "#2b2622"
 
 
@@ -657,7 +818,9 @@ def render(surface: Any, step: Any) -> None:
         near = math.dist(one["at"], me["at"]) < 0.6
         if number != player and one["health"] > 0 and not near:
             draw_player(surface, number, one, number // 2 == player // 2)
+    draw_deaths(surface, seen)
     draw_shots(surface, seen, player)
+    play_noises(surface, seen, player)
     if me["health"] > 0:
         eyes = (x, y, z + 68 / 50)
         surface.eyes(at=eyes, yaw=yaw, pitch=pitch)
@@ -685,11 +848,16 @@ def render(surface: Any, step: Any) -> None:
 
 def arena_study(two_people: bool = False) -> Study:
     """Return the ordered activities one participant walks through."""
+    from examples.arena.art import people, sounds
+
     built = Path(__file__).resolve().parent / "dist"
-    models = sorted(built.glob("*.glb"))
     package = built / "mug_arena-0.1.0-py3-none-any.whl"
     if not package.exists():
         raise FileNotFoundError(f"{package} is missing: run examples/arena/build.sh")
+    # These are quick to make, so they are new at each start.
+    people.bricks(built)
+    sounds.build(built)
+    files = sorted([*built.glob("*.glb"), *built.glob("*.wav")])
     return Study(
         Form(
             "consent",
@@ -710,7 +878,7 @@ def arena_study(two_people: bool = False) -> Study:
             controls=controls,
             scene=scene,
             render=render,
-            assets=[Asset(one.stem, str(one)) for one in models],
+            assets=[Asset(one.stem, str(one)) for one in files],
             packages=[str(package)],
             size=(1120, 630),
             start_button=not two_people,  # two people start at the same time

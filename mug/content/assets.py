@@ -66,6 +66,9 @@ _MEDIA_TYPES: Final[Mapping[str, str]] = {
     ".webp": "image/webp",
     ".svg": "image/svg+xml",
     ".glb": "model/gltf-binary",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
 }
 
 # An asset is loaded before the activity that draws it, so the game never opens on

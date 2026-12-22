@@ -384,6 +384,25 @@ def plate() -> Figure:
     return made
 
 
+def brick(color: str) -> Figure:
+    """Make a toy brick with six studs. A player who dies falls apart into these."""
+    made = Figure()
+    root = made.part("brick")
+    made.block(root, color, (-0.15, -0.1, -0.06), (0.15, 0.1, 0.06))
+    for x in (-0.1, 0.0, 0.1):
+        for y in (-0.05, 0.05):
+            made.block(
+                root, color, (x - 0.03, y - 0.03, 0.06), (x + 0.03, y + 0.03, 0.09)
+            )
+    return made
+
+
+def bricks(folder: Path) -> None:
+    """Write the bricks: the colours of the teams, the skin and the boots."""
+    for name, color in {**TEAMS, "skin": SKIN, "dark": LEATHER}.items():
+        brick(color).save(folder / f"brick-{name}.glb")
+
+
 def build(folder: Path) -> None:
     """Write all the models of this file."""
     for team in TEAMS:

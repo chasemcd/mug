@@ -73,7 +73,11 @@ def _study() -> Study:
             controls=controls,
             scene=scene,
             render=render,
-            assets=[Asset(one.stem, str(one)) for one in DIST.glob("*.glb")],
+            assets=[
+                Asset(one.stem, str(one))
+                for kind in ("*.glb", "*.wav")
+                for one in DIST.glob(kind)
+            ],
             packages=[str(DIST / "mug_arena-0.1.0-py3-none-any.whl")],
             size=(480, 270),
         ),

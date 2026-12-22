@@ -23,7 +23,7 @@ arena changes.**
 | --- | --- |
 | `study.py` | The game for one person, the controls, the drawing, the pages |
 | `package/` | The Python package around the C rules. It has its own `sin`, `cos` and `atan2`, because the browser and the server must get the same last digit |
-| `art/` | Code that makes all the art: textures, the town, the players. No file of Team Fortress 2 is used |
+| `art/` | Code that makes all the art: textures, the town, the players, the sounds. No file of Team Fortress 2 is used |
 
 ## Time
 
@@ -49,4 +49,4 @@ again (rollback, as in GGPO). For this, `Duel` gives its whole state and takes i
 ## What is not done
 
 - The other players follow the arena's script. Trained policies do not play yet.
-- There is no sound.
+- There is no music.

@@ -29,6 +29,7 @@
  */
 
 import { Scene3D, SolidCommand, isSolid } from './scene3d.js';
+import { Sounds } from './sounds.js';
 
 /** A point in the command's own coordinate system. */
 export type Point = readonly [number, number];
@@ -108,6 +109,10 @@ export interface RendererOptions {
   logical?: { w: number; h: number };
 }
 
+function isSound(command: { op: string }): boolean {
+  return command.op === 'sound';
+}
+
 /** Draw a render packet onto a surface. */
 export interface Renderer {
   draw(packet: RenderPacket): void;
@@ -156,6 +161,7 @@ class Canvas2DRenderer implements Renderer {
   private animating = false;
   // The 3D picture behind this one. It is made when a 3D command first arrives.
   private solid: Scene3D | null = null;
+  private sounds: Sounds | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -223,8 +229,13 @@ class Canvas2DRenderer implements Renderer {
       );
       this.solid.draw(solid);
     }
+    const sounds = packet.commands.filter(isSound) as unknown as SolidCommand[];
+    if (sounds.length > 0 || this.sounds !== null) {
+      this.sounds ??= new Sounds(this.options.addressOf ?? (() => null));
+      this.sounds.play(sounds, solid.find((one) => one.op === 'eyes'));
+    }
     for (const command of packet.commands) {
-      if (isSolid(command)) {
+      if (isSolid(command) || isSound(command)) {
         continue;
       }
       // Every identified object is tracked, then kept or redrawn. Tweening used to

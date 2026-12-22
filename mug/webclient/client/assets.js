@@ -14,6 +14,7 @@
  * browser passes one that builds an `Image` from a blob, and a test passes one
  * that returns a stand-in.
  */
+import { prepareSound } from './sounds.js';
 /** The renderer's asset table, plus the loading it needs done first. */
 export class LoadedAssets {
     constructor() {
@@ -63,6 +64,7 @@ export class LoadedAssets {
     async load(manifest, decode) {
         const names = Object.keys(manifest).sort();
         await Promise.all(names.map(async (name) => {
+            var _a;
             const declared = manifest[name];
             if (declared === undefined) {
                 return;
@@ -76,6 +78,10 @@ export class LoadedAssets {
             // browser-run partner plays with. It is served the same way and has an
             // address like everything else, but decoding it as an image would fail
             // once per load and say nothing, so it is not attempted.
+            if ((_a = declared.media_type) === null || _a === void 0 ? void 0 : _a.startsWith('audio/')) {
+                await prepareSound(declared.url);
+                return;
+            }
             if (declared.media_type && !declared.media_type.startsWith('image/')) {
                 return;
             }

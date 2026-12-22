@@ -6,6 +6,7 @@ These modules use ASD-STE100 Simplified Technical English.
 from __future__ import annotations
 
 import json
+import math
 import struct
 from pathlib import Path
 from typing import Any
@@ -153,3 +154,57 @@ def test_two_people_play_one_match_with_late_messages() -> None:
     assert whole["frames"] == first.capture_payload()["frames"]
     turns = [frame["actions"]["handle_a"]["turn"] for frame in whole["frames"]]
     assert len(set(turns)) > 10
+
+
+def test_a_player_who_dies_falls_apart_into_bricks_that_stay_on_the_ground() -> None:
+    from examples.arena.study import fallen_bricks
+
+    def floor(x: float, y: float) -> float:
+        return 1e6 if x > 11 else 2.0  # a wall one step to the east
+
+    bricks: list[Any] = []
+    for age in range(0, 151, 10):
+        bricks = fallen_bricks(floor, [10.0, 10.0, 2.0, 2, age])
+        for _, (x, _, z), _, _ in bricks:
+            assert x <= 11 and 2.0 <= z < 8
+    # At the end each brick lies flat, and they are not all in one place.
+    turns = [pitch % math.pi for _, _, _, pitch in bricks]
+    assert turns == pytest.approx([0] * len(bricks), abs=1e-6)
+    assert min(at[0] for _, at, _, _ in bricks) < 8
+    assert {color for color, _, _, _ in bricks} == {"blue", "skin", "dark"}
+
+
+def test_a_shot_and_a_death_are_heard_one_time_each(match: Any) -> None:
+    from mug_arena import parts
+
+    from examples.arena.study import scene
+
+    heard: dict[str, str] = {}
+    for frame in range(60):
+        match.step({**STILL, "fire": int(frame == 1)})
+        heard |= {number: name for number, name, _, _ in scene(match)["noises"]}
+    assert list(heard.values()).count("shot") == 1
+    walked = {number: name for number, name in heard.items() if number.endswith("-0")}
+    assert not {"left", "right", "jump"} & set(walked.values())
+    # Three seconds of walking with one jump.
+    walked.clear()
+    for frame in range(180):
+        match.step({**STILL, "forward": 1, "jump": int(frame == 60)})
+        noises = scene(match)["noises"]
+        walked |= {one: name for one, name, _, _ in noises if one.endswith("-0")}
+    names = list(walked.values())
+    assert names.count("jump") == names.count("land") == 1
+    assert (
+        names.count("left") >= 2 and abs(names.count("left") - names.count("right")) < 2
+    )
+    # The person stands in a rocket of the other team, with little health left.
+    players, rockets, _ = parts(match.match.state, 4)
+    players[0, 8] = 1
+    rockets[8] = [*players[0, :3], 1, 0, 0, 1]
+    seen: dict[str, Any] = {}
+    for _ in range(20):
+        match.step(STILL)
+        seen = scene(match)
+        heard |= {number: name for number, name, _, _ in seen["noises"]}
+    assert list(heard.values()).count("bricks") == 1
+    assert [number for number, _, _ in seen["deaths"]] == [0]
