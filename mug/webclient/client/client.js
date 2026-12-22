@@ -174,6 +174,8 @@ export class ParticipantClient {
         this.mouse = stillMouse();
         this.dropMouse = null;
         this.lockMouse = null;
+        // What covers a peer game until every player is here.
+        this.waitingCover = null;
         // The two panes of a composed activity, or null when the activity is one screen.
         this.panes = null;
         this.inputMode = 'server';
@@ -700,9 +702,9 @@ export class ParticipantClient {
         banner.remove();
     }
     // What the participant sees on the game while it loads: a spinning wheel and
-    // "Loading...", and then a "Play" button if the study asked for one. A blank
+    // some words, and then a "Play" button if the study asked for one. A blank
     // canvas looks broken.
-    showLoading() {
+    showLoading(text = 'Loading...') {
         var _a;
         const cover = document.createElement('div');
         cover.className = 'game-loading';
@@ -710,7 +712,7 @@ export class ParticipantClient {
         const wheel = document.createElement('div');
         wheel.className = 'game-loading__wheel';
         const words = document.createElement('p');
-        words.textContent = 'Loading...';
+        words.textContent = text;
         cover.append(wheel, words);
         ((_a = this.gameContainer) !== null && _a !== void 0 ? _a : this.config.app).appendChild(cover);
         return cover;
@@ -905,11 +907,12 @@ export class ParticipantClient {
                 this.takeMouse(this.fitting.canvas);
             }
         }
+        this.waitingCover = this.showLoading('Waiting for another player...');
         this.report('waiting for another player...', true);
         await this.countdown(delivery.countdown);
     }
     meshExecutor() {
-        return createMeshExecutor({
+        const executor = createMeshExecutor({
             prepare: () => this.meshSession(),
             pressed: this.pressed,
             taps: this.taps,
@@ -920,8 +923,12 @@ export class ParticipantClient {
             untilFrame: screenFrame,
             renderer: () => this.renderer,
             onStatus: (text) => this.report(text, true),
+            onRunning: () => { var _a; return (_a = this.waitingCover) === null || _a === void 0 ? void 0 : _a.remove(); },
             onError: (message) => this.report('peer game failed: ' + message, false),
         });
+        // A game that stopped waits for nobody.
+        executor.finished.catch(() => { var _a; return (_a = this.waitingCover) === null || _a === void 0 ? void 0 : _a.remove(); });
+        return executor;
     }
     async meshSession() {
         const manifest = this.meshManifest;

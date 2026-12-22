@@ -229,6 +229,8 @@ export interface MeshExecutorConfig {
   untilFrame?: ((due: number) => Promise<void>) | undefined;
   renderer?: (() => Renderer | null) | undefined;
   onStatus?: ((text: string) => void) | undefined;
+  /** Every player is here, and the first frame comes next. */
+  onRunning?: (() => void) | undefined;
   onError?: ((message: string) => void) | undefined;
   onFinished?: ((result: MeshRunResult) => void) | undefined;
   /** How many frames the loop may run back to back to catch up after a stall. */
@@ -398,6 +400,7 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
       }
       await sleep(READY_REPEAT_MS);
     }
+    config.onRunning?.();
     status(
       manifest.controls
         ? 'the peer game is running: click it to use the mouse'

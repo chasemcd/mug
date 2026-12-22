@@ -178,6 +178,8 @@ export class ParticipantClient {
   private readonly mouse: MouseState = stillMouse();
   private dropMouse: (() => void) | null = null;
   private lockMouse: (() => void) | null = null;
+  // What covers a peer game until every player is here.
+  private waitingCover: HTMLElement | null = null;
   // The two panes of a composed activity, or null when the activity is one screen.
   private panes: Panes | null = null;
   private inputMode: 'server' | 'browser' = 'server';
@@ -831,16 +833,16 @@ export class ParticipantClient {
   }
 
   // What the participant sees on the game while it loads: a spinning wheel and
-  // "Loading...", and then a "Play" button if the study asked for one. A blank
+  // some words, and then a "Play" button if the study asked for one. A blank
   // canvas looks broken.
-  private showLoading(): HTMLElement {
+  private showLoading(text = 'Loading...'): HTMLElement {
     const cover = document.createElement('div');
     cover.className = 'game-loading';
     cover.setAttribute('role', 'status');
     const wheel = document.createElement('div');
     wheel.className = 'game-loading__wheel';
     const words = document.createElement('p');
-    words.textContent = 'Loading...';
+    words.textContent = text;
     cover.append(wheel, words);
     (this.gameContainer ?? this.config.app).appendChild(cover);
     return cover;
@@ -1067,12 +1069,13 @@ export class ParticipantClient {
         this.takeMouse(this.fitting.canvas);
       }
     }
+    this.waitingCover = this.showLoading('Waiting for another player...');
     this.report('waiting for another player...', true);
     await this.countdown(delivery.countdown);
   }
 
   private meshExecutor(): P2PExecutor {
-    return createMeshExecutor({
+    const executor = createMeshExecutor({
       prepare: (): Promise<MeshSession> => this.meshSession(),
       pressed: this.pressed,
       taps: this.taps,
@@ -1083,8 +1086,12 @@ export class ParticipantClient {
       untilFrame: screenFrame,
       renderer: () => this.renderer,
       onStatus: (text) => this.report(text, true),
+      onRunning: () => this.waitingCover?.remove(),
       onError: (message) => this.report('peer game failed: ' + message, false),
     });
+    // A game that stopped waits for nobody.
+    executor.finished.catch(() => this.waitingCover?.remove());
+    return executor;
   }
 
   private async meshSession(): Promise<MeshSession> {

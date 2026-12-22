@@ -108,11 +108,17 @@ def _playing(
             pages[-1].route("**/scene3d.js*", _without_the_last_call)
             pages[-1].on("websocket", lambda ws: ws.on("framesent", sent))
             pages[-1].goto(address)
+            if len(pages) == 1:  # the first person is told why nothing plays
+                waiting = pages[0].get_by_text(
+                    "Waiting for another player...", exact=True
+                )
+                waiting.wait_for(timeout=60_000)
         for page in pages:
             page.wait_for_function(
                 "document.querySelector('#status').textContent.includes('is running')",
                 timeout=110_000,
             )
+            assert page.locator(".game-loading").count() == 0
             page.locator("canvas.canvas").click()
             page.wait_for_function("document.pointerLockElement !== null")
         yield pages, parts

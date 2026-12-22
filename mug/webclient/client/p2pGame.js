@@ -218,7 +218,7 @@ export function createMeshExecutor(config) {
         }
     }
     async function play(start, handoff) {
-        var _a, _b, _c, _d, _e, _f, _g;
+        var _a, _b, _c, _d, _e, _f, _g, _h;
         const { pressed, hash, now, sleep } = config;
         bind(handoff);
         status('starting the peer game...');
@@ -247,13 +247,14 @@ export function createMeshExecutor(config) {
             }
             await sleep(READY_REPEAT_MS);
         }
+        (_c = config.onRunning) === null || _c === void 0 ? void 0 : _c.call(config);
         status(manifest.controls
             ? 'the peer game is running: click it to use the mouse'
             : 'the peer game is running');
         let due = now();
-        const mouse = (_c = config.mouse) !== null && _c !== void 0 ? _c : stillMouse();
+        const mouse = (_d = config.mouse) !== null && _d !== void 0 ? _d : stillMouse();
         // A press from before the first frame is not an action in the game.
-        const taps = (_d = config.taps) !== null && _d !== void 0 ? _d : [];
+        const taps = (_e = config.taps) !== null && _e !== void 0 ? _e : [];
         taps.length = 0;
         const owner = handoff.bootstrap.local_peer_handle === handoff.bootstrap.capture_owner_handle;
         let submitted = false;
@@ -278,7 +279,7 @@ export function createMeshExecutor(config) {
             else if (manifest.input_mode === 'single_keystroke') {
                 // One press is one action, so the others must not play it two times.
                 const idle = manifest.default_action;
-                texts = driver.tick((_e = taps.shift()) !== null && _e !== void 0 ? _e : idle, idle);
+                texts = driver.tick((_f = taps.shift()) !== null && _f !== void 0 ? _f : idle, idle);
             }
             else {
                 texts = driver.tick(actionFor(manifest, pressed));
@@ -288,7 +289,7 @@ export function createMeshExecutor(config) {
                     channel.send(text);
                 }
             }
-            const surface = (_f = config.renderer) === null || _f === void 0 ? void 0 : _f.call(config);
+            const surface = (_g = config.renderer) === null || _g === void 0 ? void 0 : _g.call(config);
             if (surface) {
                 const commands = driver.commands();
                 if (commands !== null) {
@@ -340,7 +341,7 @@ export function createMeshExecutor(config) {
             rollbackCount: driver.rollbackCount(),
         };
         corrections = result.rollbackCount;
-        (_g = config.onFinished) === null || _g === void 0 ? void 0 : _g.call(config, result);
+        (_h = config.onFinished) === null || _h === void 0 ? void 0 : _h.call(config, result);
         resolveRun(result);
         await linger(driver, channels, interval, grace);
     }
