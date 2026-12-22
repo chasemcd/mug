@@ -59,7 +59,67 @@ RED, BLUE, NOBODY = "#b8383b", "#5885a2", "#d9d2c0"
 TEAMS = ("red", "blue")
 WAIST = 0.8  # the height where the body of a player stands on its legs
 STRIDE = 1.5  # how far a player goes in one step, in cells
-HEAL_EVERY = 150  # frames between two sounds of the same healing
+HEAL_EVERY = 48  # frames between two sounds of healing. Each is on for 100 frames
+
+
+def place(x: float, y: float, z: float = 0) -> tuple[float, float, float]:
+    """Return a place of the arena in cells, which is what the screen uses."""
+    from mug_arena import CELL, ORIGIN
+
+    return (x - ORIGIN[0]) / CELL, (y - ORIGIN[1]) / CELL, z / CELL
+
+
+def floor_at(x: float, y: float) -> float:
+    """Return the height of the ground at a place, in cells. A wall is very high."""
+    from mug_arena import CELL, MAP
+
+    ground = MAP["floor"]
+    rows, columns = ground.shape
+    row = min(max(math.floor(y), 0), rows - 1)
+    column = min(max(math.floor(x), 0), columns - 1)
+    return float(ground[row, column]) / CELL
+
+
+def out_of_walls(
+    x: float, y: float, z: float, room: float, step: float = 0
+) -> tuple[float, float, float]:
+    """Return the nearest place, in cells, that is ``room`` away from each wall. In the
+    rules a player can touch a wall, and a rocket can cut the corner of one. On the
+    screen the person would then look through the wall. Ground that is at most ``step``
+    higher than the place is not a wall."""
+    row, column = math.floor(y), math.floor(x)
+
+    def wall(up: int, right: int) -> float:
+        """Return how much of a wall a cell is: 1, or less for a low step."""
+        high = floor_at(column + right + 0.5, row + up + 0.5) - z - step
+        return min(1.0, max(0.0, high / 0.6))
+
+    sides = ((0, -1), (0, 1), (-1, 0), (1, 0))
+    if wall(0, 0) == 1:  # a little inside: go to the nearest side that is open
+        gaps = (x - column, column + 1 - x, y - row, row + 1 - y)
+        ways = [
+            (gap, *side)
+            for gap, side in zip(gaps, sides, strict=True)
+            if not wall(*side)
+        ]
+        if not ways:
+            return x, y, z
+        _, up, right = min(ways)
+        x = column + (right + 1) / 2 + 1e-6 * right if right else x
+        y = row + (up + 1) / 2 + 1e-6 * up if up else y
+        row, column = row + up, column + right
+    x = max(x, column + room * wall(0, -1))
+    x = min(x, column + 1 - room * wall(0, 1))
+    y = max(y, row + room * wall(-1, 0))
+    y = min(y, row + 1 - room * wall(1, 0))
+    for up in (-1, 1):
+        for right in (-1, 1):
+            east, north = x - column - (right + 1) / 2, y - row - (up + 1) / 2
+            away = math.sqrt(east * east + north * north)
+            if 0 < away < room:
+                push = (room * wall(up, right) - away) / away
+                x, y = x + east * max(0.0, push), y + north * max(0.0, push)
+    return x, y, z
 
 
 PEOPLE = ("red", "blue")  # the agents of the two people in a duel
@@ -153,6 +213,7 @@ class Match:
         self.winner = self.rules.step(self.state, commands)
         old_players, old_rockets, _ = parts(self.before, 4)
         players, rockets, _ = parts(self.state, 4)
+        self.stop_at_walls(old_players, players)
         self.happened(old_players.tolist(), players.tolist())
         points_before, points = parts(self.before, 4)[2], parts(self.state, 4)[2]
         for number, (old, new) in enumerate(zip(points_before, points, strict=True)):
@@ -176,6 +237,25 @@ class Match:
                 self.blasts.append([*new[:3].tolist(), 0])
                 self.noise("blast", number, new[:3].tolist())
 
+    def stop_at_walls(self, before: Any, now: Any) -> None:
+        """Stop a player that a blast threw through a wall. The arena looks only at the
+        end of a step, and a fast player can pass a thin wall in one step."""
+        from mug_arena import CELL, PLAYER
+
+        health = PLAYER.index("health")
+        for old, new in zip(before, now, strict=True):
+            far = max(abs(new[0] - old[0]), abs(new[1] - old[1]))
+            if far <= CELL or old[health] <= 0 or new[health] <= 0:
+                continue
+            # The arena moves a player along x, and then along y.
+            for axis in (0, 1):
+                for part in range(1, 8):
+                    at = [float(new[0]), float(old[1])] if axis else old[:2].tolist()
+                    at[axis] += float(new[axis] - old[axis]) * part / 8
+                    if floor_at(*place(*at)[:2]) * CELL > max(old[2], new[2]) + 36:
+                        new[axis], new[4 + axis] = old[axis], 0
+                        break
+
     def happened(self, before: list[Any], now: list[Any]) -> None:
         """Remember what the players did that makes a sound, and who died."""
         from mug_arena import CELL, PLAYER
@@ -184,7 +264,7 @@ class Match:
         rise, healing = PLAYER.index("rise"), PLAYER.index("healing")
 
         def stands(one: list[Any]) -> bool:
-            return bool(one[2] <= self.floor(one[0], one[1]))
+            return bool(one[2] / CELL <= floor_at(*place(one[0], one[1])[:2]))
 
         for number, (old, new) in enumerate(zip(before, now, strict=True)):
             if old[health] <= 0:
@@ -210,7 +290,8 @@ class Match:
                 works = mate >= 0 and now[mate][health] > before[mate][health] > 0
                 if works and self.time - self.healed[number] >= HEAL_EVERY:
                     self.healed[number] = self.time
-                    self.noise("heal", number, now[mate][:3])
+                    part = self.time // HEAL_EVERY % 4
+                    self.noise(f"heal{part}", number, now[mate][:3])
             if new[health] <= 0:
                 self.deaths.append([*old[:3], number, 0])
                 self.noise("bricks", number, old[:3])
@@ -218,16 +299,6 @@ class Match:
                 self.noise("shot", number, old[:3])
             elif new[clip] > old[clip]:
                 self.noise("reload", number, hears=number)
-
-    def floor(self, x: float, y: float) -> float:
-        """Return the height of the ground at a place of the arena."""
-        from mug_arena import CELL, ORIGIN
-
-        ground = self.rules.floor
-        rows, columns = ground.shape
-        row = min(max(int((y - ORIGIN[1]) / CELL), 0), rows - 1)
-        column = min(max(int((x - ORIGIN[0]) / CELL), 0), columns - 1)
-        return float(ground[row, column])
 
     def noise(
         self, name: str, source: int, at: Any = (0, 0, 0), hears: int = -1
@@ -397,16 +468,13 @@ def fallen_bricks(floor: Any, death: list[float]) -> list[Any]:
 def scene(env: Any) -> dict[str, Any]:
     """Give what the picture needs, with places in the units of the 3D model (one
     unit is one cell of the map)."""
-    from mug_arena import CELL, ORIGIN, PLAYER, ROCKET, STEP_SECONDS, parts
+    from mug_arena import CELL, PLAYER, ROCKET, STEP_SECONDS, parts
 
     match = env.match
     # How far this frame is from the step before to the last step.
     share = 1.0
     if match.winner < 0 and match.frames > 1:
         share = match.time / match.frames - match.steps
-
-    def place(x: float, y: float, z: float) -> tuple[float, float, float]:
-        return (x - ORIGIN[0]) / CELL, (y - ORIGIN[1]) / CELL, z / CELL
 
     old_players, _, _ = parts(match.before, 4)
     now_players, now_rockets, now_points = parts(match.state, 4)
@@ -420,7 +488,7 @@ def scene(env: Any) -> dict[str, Any]:
         turned = (now["heading"] - old["heading"] + math.pi) % (2 * math.pi) - math.pi
         now["yaw"] = old["heading"] + turned * part
         now["aim"] = old["pitch"] + (now["pitch"] - old["pitch"]) * part
-        now["at"] = place(*at)
+        now["at"] = out_of_walls(*place(*at), 0.35, step=0.72)
         # The movement on the ground: which way, and how many cells in a second.
         moved = [(now[axis] - old[axis]) / CELL / STEP_SECONDS * part for axis in "xy"]
         now["way"], now["speed"] = math.atan2(moved[1], moved[0]), math.hypot(*moved)
@@ -445,17 +513,10 @@ def scene(env: Any) -> dict[str, Any]:
             flown = (one["live"] - fast * back) / CELL
             rockets.append((number, place(*at), way, flown))
 
-    ground = match.rules.floor
-
-    def floor(x: float, y: float) -> float:
-        rows, columns = ground.shape
-        row, column = min(max(int(y), 0), rows - 1), min(max(int(x), 0), columns - 1)
-        return float(ground[row, column]) / CELL
-
     return {
         "players": players,
         "deaths": [
-            (int(number), age, fallen_bricks(floor, [*place(*at), number, age]))
+            (int(number), age, fallen_bricks(floor_at, [*place(*at), number, age]))
             for *at, number, age in match.deaths
         ],
         "noises": [
@@ -590,6 +651,8 @@ def draw_shots(surface: Any, seen: Any, player: int) -> None:
             clear = 1.2
             aside = 0.3 * max(0, 1 - flown / 14)
             x, y, z = x + aside * math.sin(yaw), y - aside * math.cos(yaw), z - aside
+        x, y, z = out_of_walls(x, y, z, 0.15)
+        z = max(z, floor_at(x, y) + 0.1)
         team = TEAMS[number // 8]
         surface.model(
             f"rocket-{number}", f"rocket-{team}", at=(x, y, z), yaw=yaw, pitch=pitch
@@ -687,12 +750,14 @@ def draw_deaths(surface: Any, seen: Any) -> None:
 # How loud each sound is. A sound that is not in PLACED is heard the same everywhere.
 # The two feet have three sounds each, so that a run is not one sound again and again.
 STEPS = tuple(f"step{number}" for number in range(6))
+# Four parts of one long sound. Each starts while the one before it goes away.
+HEALS = tuple(f"heal{number}" for number in range(4))
 VOLUMES = {
     "shot": 0.6, "blast": 1.0, "bricks": 0.9, "reload": 0.4, "hit": 0.4,
     "hurt": 0.6, "capture": 0.6, "win": 0.6, "lose": 0.6, "jump": 0.4,
-    "land": 0.6, "heal": 0.4, "back": 0.4, **dict.fromkeys(STEPS, 0.4),
+    "land": 0.6, "back": 0.4, **dict.fromkeys(STEPS, 0.4), **dict.fromkeys(HEALS, 0.4),
 }  # fmt: skip
-PLACED = ("shot", "blast", "bricks", "jump", "land", "heal", "back", *STEPS)
+PLACED = ("shot", "blast", "bricks", "jump", "land", "back", *STEPS, *HEALS)
 
 
 def play_noises(surface: Any, seen: Any, player: int) -> None:
@@ -703,7 +768,7 @@ def play_noises(surface: Any, seen: Any, player: int) -> None:
             volume = VOLUMES[name]
             # The steps of the others are quieter, or they sound like your own.
             if name in STEPS and not number.endswith(f"-{player}"):
-                volume *= 0.4
+                volume *= 0.1
             surface.sound(number, name, at=where, volume=volume)
 
 
@@ -851,8 +916,11 @@ def render(surface: Any, step: Any) -> None:
         surface.eyes(at=eyes, yaw=yaw, pitch=pitch)
         # The launcher moves a little when the person walks, and jumps back at a shot.
         walks = min(1, me["speed"] / 4) if me["rise"] == 0 else 0
-        sway = 0.012 * walks * math.sin(seen["time"] * 0.17)
-        kick = 0.14 * max(0, me["cooldown"] - 0.5) / 0.3
+        # It is small and near the eyes. That looks the same as large and far away, and
+        # so it does not go into a wall in front of the person.
+        small = 0.25
+        sway = small * 0.012 * walks * math.sin(seen["time"] * 0.17)
+        kick = small * 0.14 * max(0, me["cooldown"] - 0.5) / 0.3
         flat, up = math.cos(pitch), math.sin(pitch)
         hands = (
             x - kick * flat * math.cos(yaw) + sway * math.sin(yaw),
@@ -864,7 +932,8 @@ def render(surface: Any, step: Any) -> None:
             f"hands-{TEAMS[player // 2]}",
             at=hands,
             yaw=yaw,
-            pitch=pitch + 0.25 * kick,
+            pitch=pitch + 0.25 * kick / small,
+            scale=small,
         )
     else:
         surface.eyes(at=(x, y, z + 5), yaw=yaw, pitch=-1.2)

@@ -228,11 +228,56 @@ def test_healing_is_heard_only_when_it_gives_health(match: Any) -> None:
             names |= {
                 (name, when)
                 for name, who, *_, when in match.match.noises
-                if name == "heal" and who == 1
+                if name.startswith("heal") and who == 1
             }
         assert held  # the ray of the medic is on the person in both cases
         return len(names)
 
     assert heard_in(60) == 0
     parts(match.match.state, 4)[0][0, health] = 100
-    assert heard_in(60) == 1
+    # It is heard all the time that the health goes up, and then it stops.
+    assert heard_in(240) >= 4
+    heard_in(60)
+    assert parts(match.match.state, 4)[0][0, health] == 200
+    assert heard_in(60) == 0
+
+
+def test_nobody_goes_through_a_wall(match: Any) -> None:
+    from mug_arena import CELL, ORIGIN, parts
+
+    from examples.arena.study import floor_at, out_of_walls, scene
+
+    # A thin wall: one wall cell with floor of nearly the same height on both sides.
+    ground = match.match.rules.floor
+    row, column = next(
+        (r, c)
+        for r in range(ground.shape[0])
+        for c in range(1, ground.shape[1] - 1)
+        if ground[r, c] > 1e8 > ground[r, c - 1]
+        and abs(ground[r, c - 1] - ground[r, c + 1]) < 30
+    )
+    players = parts(match.match.state, 4)[0]
+    before = players.copy()
+    before[0, :3] = [
+        ORIGIN[0] + (column - 0.2) * CELL,
+        ORIGIN[1] + (row + 0.5) * CELL,
+        ground[row, column - 1],
+    ]
+    now = before.copy()
+    now[0, 0] += 1.4 * CELL  # a blast threw the player to the other side
+    match.match.stop_at_walls(before, now)
+    assert now[0, 0] == before[0, 0]
+
+    # Nobody looks from inside a wall or from a place that touches it, also when they
+    # run along a wall and into a corner.
+    for frame in range(600):
+        match.step(STILL | {"forward": 1, "left": 1, "turn": 0.01 * (frame % 90 < 30)})
+        if parts(match.match.state, 4)[0][0, 8] <= 0:
+            continue
+        x, y, z = scene(match)["players"][0]["at"]
+        for turn in range(8):
+            east, north = 0.1 * math.cos(turn), 0.1 * math.sin(turn)
+            assert floor_at(x + east, y + north) < z + 1.36
+    # A place that is a little inside a wall comes out of it.
+    x, y, z = float(column) + 0.1, row + 0.5, ground[row, column - 1] / CELL
+    assert out_of_walls(x, y, z, 0.2)[0] == pytest.approx(column - 0.2, abs=1e-5)

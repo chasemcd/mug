@@ -5,7 +5,7 @@ them to the public domain (CC0), so no credit is necessary. We cut and mixed the
 
 | File | Made from |
 | --- | --- |
-| `blast` | A cannon and a bang from [25 CC0 bang / firework SFX](https://opengameart.org/content/25-cc0-bang-firework-sfx) by rubberduck, a low explosion from [Sci-fi Sounds](https://opengameart.org/content/sci-fi-sounds) by Kenney |
+| `blast` | A cannon and a bang, also at a lower pitch, from [25 CC0 bang / firework SFX](https://opengameart.org/content/25-cc0-bang-firework-sfx) by rubberduck, thunder from [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) by rubberduck, a low explosion from [Sci-fi Sounds](https://opengameart.org/content/sci-fi-sounds) by Kenney |
 | `shot` | A cannon from the same bangs, air from [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) by rubberduck |
 | `bricks` | [Lego Bricks](https://opengameart.org/content/lego-bricks) by zq, and one of the bangs |
 | `step0` to `step5` | Steps on stone, left and right, from [Fantozzi's Footsteps](https://opengameart.org/content/fantozzis-footsteps-grasssand-stone) |
@@ -14,7 +14,7 @@ them to the public domain (CC0), so no credit is necessary. We cut and mixed the
 | `reload` | [Gun reload sounds](https://opengameart.org/content/gun-reload-sounds) |
 | `hit` | [Point bell](https://opengameart.org/content/point-bell) by HaelDB |
 | `hurt` | [Male strain/hurt/pain/jump sounds](https://opengameart.org/content/15-vocal-male-strainhurtpainjump-sounds) by qubodup |
-| `heal` | The harp from [Magic words + healing](https://opengameart.org/content/magic-words-healing-sound-effect) by Spring Spring |
+| `heal0` to `heal3` | One long soft sound: the harp, much slower, from [Magic words + healing](https://opengameart.org/content/magic-words-healing-sound-effect) by Spring Spring |
 | `back` | [Cure magic](https://opengameart.org/content/cure-magic) |
 | `capture`, `lose` | A bell and a gong from [100 CC0 SFX](https://opengameart.org/content/100-cc0-sfx) by rubberduck |
 | `win` | [Win sound effect](https://opengameart.org/content/win-sound-effect) by Listener |
