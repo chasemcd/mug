@@ -19,6 +19,8 @@ import random
 from pathlib import Path
 from typing import Any, ClassVar
 
+from pettingzoo import ParallelEnv
+
 from examples.footsies.sprite_data import ANIMATION, FRAMES, HUD
 from mug import Bot, Choice, Form, Game, Human, Likert, Page, Study, Text
 from mug.content.assets import Image, Sheet
@@ -54,171 +56,186 @@ GROUND = 0.70
 UNIT = 145 / 1600
 
 
-def footsies() -> Any:
-    """Make a match: FootsiesGym (the C rules), with the start and the end of
-    the game around it.
+class Match(ParallelEnv):  # type: ignore[type-arg]
+    """A match of Footsies: FootsiesGym (the C rules), with the start and the end
+    of the game around it.
 
     FootsiesGym starts the fight on the first frame and stops on the frame of the
     knock-out. The game itself shows "READY", then "FIGHT", and holds on "K.O.".
     ``Match`` adds those frames, and plays rounds until one fighter has won three.
     The fighters do not move in the added frames.
+
+    ``player_frame_skip`` gives, for each fighter, how many frames pass from one
+    choice to the next. ``player_action_delay`` gives, for each fighter, how many
+    frames pass before a choice starts. A person has 1 and 0.
     """
-    import footsiesgym
-    from pettingzoo import ParallelEnv
 
-    class Match(ParallelEnv):  # type: ignore[type-arg]
-        metadata: ClassVar[dict[str, Any]] = {
-            "name": "footsies_match",
-            "render_fps": 60,
+    metadata: ClassVar[dict[str, Any]] = {
+        "name": "footsies_match",
+        "render_fps": 60,
+    }
+    # The start of a round, as the Unity game shows it: "READY", a short
+    # time with no word, then "FIGHT". The fight starts after three seconds.
+    # shortcut: the words do not fade in and out; add that if it is missed.
+    ready = 180  # frames before the fighters can move
+    ready_until = 85  # "READY" goes away
+    fight_from, fight_until = 110, 175  # "FIGHT" is on the screen
+    hold = 150  # frames of "K.O." before the next round
+    to_win = 3  # rounds: the first fighter to win three wins the match
+    most_rounds = 5  # a round with no knock-out has no winner
+    max_steps = most_rounds * (ready + 3600 + hold)  # a round: one minute
+
+    def __init__(
+        self,
+        player_frame_skip: dict[str, int],
+        player_action_delay: dict[str, int],
+    ) -> None:
+        import footsiesgym
+
+        self.player_frame_skip = player_frame_skip
+        self.player_action_delay = player_action_delay
+        self.game: Any = footsiesgym.make(
+            backend="c",
+            frame_skip=1,
+            action_delay=0,
+            max_t=3600,
+            return_fight_state_in_infos=True,
+        )
+        self.possible_agents = list(self.game.possible_agents)
+        self.agents = list(self.possible_agents)
+        self.seed: Any = None
+        self.frame = self.round_from = self.rounds = 0
+        self.over_at: int | None = None
+        self.wins = {"p1": 0, "p2": 0}
+        self.seen: Any = {}
+        self.state: Any = {}
+        self.chosen: dict[str, list[int]] = {}
+
+    def observation_space(self, agent: Any) -> Any:
+        return self.game.observation_space(agent)
+
+    def action_space(self, agent: Any) -> Any:
+        return self.game.action_space(agent)
+
+    def reset(self, seed: Any = None, options: Any = None) -> Any:
+        self.agents = list(self.possible_agents)
+        self.seed, self.frame, self.rounds = seed, 0, 0
+        self.wins = {"p1": 0, "p2": 0}
+        self.start_round()
+        return self.seen, self.infos()
+
+    def start_round(self) -> None:
+        self.round_from, self.over_at = self.frame, None
+        self.rounds += 1
+        self.chosen = {agent: [] for agent in self.possible_agents}
+        self.seen, infos = self.game.reset(seed=self.seed)
+        self.state = dict(infos["p1"])
+
+    def get_state(self) -> Any:
+        """Give all of the match at this frame. Rollback netcode (GGPO)
+        keeps it, and gives it to ``set_state`` to go back to this frame."""
+        # shortcut: reads the C state through private names of FootsiesGym
+        # 1.2.0; use its own get_state when FootsiesGym has one.
+        return {
+            "game": self.game._c_env._env.state.copy(),
+            "fighting": list(self.game.agents),
+            "seen": self.seen,
+            "state": dict(self.state),
+            "wins": dict(self.wins),
+            "chosen": {agent: list(told) for agent, told in self.chosen.items()},
+            "counts": (self.frame, self.round_from, self.rounds, self.over_at),
+            "seed": self.seed,
         }
-        # The start of a round, as the Unity game shows it: "READY", a short
-        # time with no word, then "FIGHT". The fight starts after three seconds.
-        # shortcut: the words do not fade in and out; add that if it is missed.
-        ready = 180  # frames before the fighters can move
-        ready_until = 85  # "READY" goes away
-        fight_from, fight_until = 110, 175  # "FIGHT" is on the screen
-        hold = 150  # frames of "K.O." before the next round
-        to_win = 3  # rounds: the first fighter to win three wins the match
-        most_rounds = 5  # a round with no knock-out has no winner
-        max_steps = most_rounds * (ready + 3600 + hold)  # a round: one minute
-        # The frame skip and the action delay of a fighter, in frames. A fighter
-        # that is not here acts on each frame with no delay, as a person does.
-        slow: ClassVar[dict[str, tuple[int, int]]] = {"p2": (4, 8)}
 
-        def __init__(self) -> None:
-            self.game: Any = footsiesgym.make(
-                backend="c",
-                frame_skip=1,
-                action_delay=0,
-                max_t=3600,
-                return_fight_state_in_infos=True,
-            )
-            self.possible_agents = list(self.game.possible_agents)
-            self.agents = list(self.possible_agents)
-            self.seed: Any = None
-            self.frame = self.round_from = self.rounds = 0
-            self.over_at: int | None = None
-            self.wins = {"p1": 0, "p2": 0}
-            self.seen: Any = {}
-            self.state: Any = {}
-            self.chosen: dict[str, list[int]] = {}
+    def set_state(self, state: Any) -> None:
+        """Go back to a frame that ``get_state`` gave."""
+        self.game._c_env._env.state = state["game"]
+        self.game.agents = list(state["fighting"])
+        self.seen, self.state = dict(state["seen"]), dict(state["state"])
+        self.wins, self.seed = dict(state["wins"]), state["seed"]
+        self.chosen = {agent: list(told) for agent, told in state["chosen"].items()}
+        self.frame, self.round_from, self.rounds, self.over_at = state["counts"]
 
-        def observation_space(self, agent: Any) -> Any:
-            return self.game.observation_space(agent)
-
-        def action_space(self, agent: Any) -> Any:
-            return self.game.action_space(agent)
-
-        def reset(self, seed: Any = None, options: Any = None) -> Any:
-            self.agents = list(self.possible_agents)
-            self.seed, self.frame, self.rounds = seed, 0, 0
-            self.wins = {"p1": 0, "p2": 0}
-            self.start_round()
-            return self.seen, self.infos()
-
-        def start_round(self) -> None:
-            self.round_from, self.over_at = self.frame, None
-            self.rounds += 1
-            self.chosen = {agent: [] for agent in self.slow}
-            self.seen, infos = self.game.reset(seed=self.seed)
-            self.state = dict(infos["p1"])
-
-        def get_state(self) -> Any:
-            """Give all of the match at this frame. Rollback netcode (GGPO)
-            keeps it, and gives it to ``set_state`` to go back to this frame."""
-            # shortcut: reads the C state through private names of FootsiesGym
-            # 1.2.0; use its own get_state when FootsiesGym has one.
-            return {
-                "game": self.game._c_env._env.state.copy(),
-                "fighting": list(self.game.agents),
-                "seen": self.seen,
-                "state": dict(self.state),
-                "wins": dict(self.wins),
-                "chosen": {agent: list(told) for agent, told in self.chosen.items()},
-                "counts": (self.frame, self.round_from, self.rounds, self.over_at),
-                "seed": self.seed,
-            }
-
-        def set_state(self, state: Any) -> None:
-            """Go back to a frame that ``get_state`` gave."""
-            self.game._c_env._env.state = state["game"]
-            self.game.agents = list(state["fighting"])
-            self.seen, self.state = dict(state["seen"]), dict(state["state"])
-            self.wins, self.seed = dict(state["wins"]), state["seed"]
-            self.chosen = {agent: list(told) for agent, told in state["chosen"].items()}
-            self.frame, self.round_from, self.rounds, self.over_at = state["counts"]
-
-        def infos(self) -> Any:
-            """Give the state of the fight, the rounds that each fighter has won,
-            and the word that is on the screen."""
-            into = self.frame - self.round_from
-            word = ""
-            if self.over_at is not None:
-                knocked_out = self.state["p1_is_dead"] or self.state["p2_is_dead"]
-                word = "ko" if knocked_out else ""
-            elif into < self.ready_until:
-                word = "ready"
-            elif self.fight_from <= into < self.fight_until:
-                word = "fight"
-            state = dict(
-                self.state,
-                word=word,
-                p1_rounds=self.wins["p1"],
-                p2_rounds=self.wins["p2"],
-            )
-            return {agent: state for agent in self.possible_agents}
-
-        def paced(self, actions: Any, into: int) -> Any:
-            """Give the actions that the fighters do on frame ``into`` of a fight.
-
-            A slow fighter chooses on each ``skip``-th frame. The choice starts
-            ``delay`` frames later and stays for ``skip`` frames. Before its first
-            choice starts, the fighter does nothing.
-            """
-            done = dict(actions)
-            for agent, (skip, delay) in self.slow.items():
-                if into % skip == 0:
-                    self.chosen[agent].append(int(actions[agent]))
-                at = (into - delay) // skip
-                done[agent] = self.chosen[agent][at] if at >= 0 else 0
-            return done
-
-        def step(self, actions: Any) -> Any:
-            self.frame += 1
-            no_reward = dict.fromkeys(self.possible_agents, 0.0)
-            no = dict.fromkeys(self.possible_agents, False)
-            if self.frame - self.round_from <= self.ready:
-                return self.seen, no_reward, no, no, self.infos()
-            if self.over_at is None:
-                into = self.frame - self.round_from - self.ready - 1
-                acted = self.paced(actions, into)
-                self.seen, rewards, ended, cut, infos = self.game.step(acted)
-                self.state = dict(infos["p1"])
-                if ended["p1"] or cut["p1"]:
-                    self.over_at = self.frame
-                    for player, other in (("p1", "p2"), ("p2", "p1")):
-                        if self.state[f"{other}_is_dead"]:
-                            self.wins[player] += 1
-                return self.seen, rewards, no, no, self.infos()
-            # After the round the rules have stopped. The fall plays to its end,
-            # and then the winner takes the winning pose.
-            held = self.frame - self.over_at
+    def infos(self) -> Any:
+        """Give the state of the fight, the rounds that each fighter has won,
+        and the word that is on the screen."""
+        into = self.frame - self.round_from
+        word = ""
+        if self.over_at is not None:
             knocked_out = self.state["p1_is_dead"] or self.state["p2_is_dead"]
-            for player in ("p1", "p2"):
-                self.state[f"{player}_current_action_frame"] += 1
-                if held == 60 and knocked_out and not self.state[f"{player}_is_dead"]:
-                    self.state[f"{player}_current_action_id"] = 510
-                    self.state[f"{player}_current_action_frame"] = 0
-            if held < self.hold:
-                return self.seen, no_reward, no, no, self.infos()
-            won = max(self.wins.values()) >= self.to_win
-            if won or self.rounds >= self.most_rounds:
-                over = dict.fromkeys(self.possible_agents, True)
-                return self.seen, no_reward, over, no, self.infos()
-            self.start_round()
-            return self.seen, no_reward, no, no, self.infos()
+            word = "ko" if knocked_out else ""
+        elif into < self.ready_until:
+            word = "ready"
+        elif self.fight_from <= into < self.fight_until:
+            word = "fight"
+        state = dict(
+            self.state,
+            word=word,
+            p1_rounds=self.wins["p1"],
+            p2_rounds=self.wins["p2"],
+        )
+        return {agent: state for agent in self.possible_agents}
 
-    return Match()
+    def paced(self, actions: Any, into: int) -> Any:
+        """Give the actions that the fighters do on frame ``into`` of a fight.
+
+        A fighter chooses on each frame that its frame skip divides. The choice
+        starts after its action delay and stays until the next choice starts.
+        Before its first choice starts, the fighter does nothing.
+        """
+        done: dict[str, int] = {}
+        for agent in self.possible_agents:
+            skip = self.player_frame_skip[agent]
+            if into % skip == 0:
+                self.chosen[agent].append(int(actions[agent]))
+            at = (into - self.player_action_delay[agent]) // skip
+            done[agent] = self.chosen[agent][at] if at >= 0 else 0
+        return done
+
+    def step(self, actions: Any) -> Any:
+        self.frame += 1
+        no_reward = dict.fromkeys(self.possible_agents, 0.0)
+        no = dict.fromkeys(self.possible_agents, False)
+        if self.frame - self.round_from <= self.ready:
+            return self.seen, no_reward, no, no, self.infos()
+        if self.over_at is None:
+            into = self.frame - self.round_from - self.ready - 1
+            acted = self.paced(actions, into)
+            self.seen, rewards, ended, cut, infos = self.game.step(acted)
+            self.state = dict(infos["p1"])
+            if ended["p1"] or cut["p1"]:
+                self.over_at = self.frame
+                for player, other in (("p1", "p2"), ("p2", "p1")):
+                    if self.state[f"{other}_is_dead"]:
+                        self.wins[player] += 1
+            return self.seen, rewards, no, no, self.infos()
+        # After the round the rules have stopped. The fall plays to its end,
+        # and then the winner takes the winning pose.
+        held = self.frame - self.over_at
+        knocked_out = self.state["p1_is_dead"] or self.state["p2_is_dead"]
+        for player in ("p1", "p2"):
+            self.state[f"{player}_current_action_frame"] += 1
+            if held == 60 and knocked_out and not self.state[f"{player}_is_dead"]:
+                self.state[f"{player}_current_action_id"] = 510
+                self.state[f"{player}_current_action_frame"] = 0
+        if held < self.hold:
+            return self.seen, no_reward, no, no, self.infos()
+        won = max(self.wins.values()) >= self.to_win
+        if won or self.rounds >= self.most_rounds:
+            over = dict.fromkeys(self.possible_agents, True)
+            return self.seen, no_reward, over, no, self.infos()
+        self.start_round()
+        return self.seen, no_reward, no, no, self.infos()
+
+
+def footsies() -> Any:
+    """Make the match of this study. The person acts on each frame with no delay.
+    The opponent chooses on each fourth frame, and its choice starts eight frames
+    later."""
+    return Match(
+        player_frame_skip={"p1": 1, "p2": 4},
+        player_action_delay={"p1": 0, "p2": 8},
+    )
 
 
 def random_fighter(observation: Any) -> int:
