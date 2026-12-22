@@ -1,6 +1,8 @@
 # `ts/` — the MUG kernel twin and the participant client
 
-Two things live here, both in TypeScript, both zero runtime dependencies:
+Two things live here, both in TypeScript, both with no runtime dependency
+except three.js, which the client loads only for a game that draws in 3D
+(`src/client/scene3d.ts`):
 
 - **`src/kernel/`** — `@mug/kernel`, the browser-side half of the wire kernel:
   canonicalization (RFC 8785), content digests, identifier encoding, the shared
@@ -33,6 +35,7 @@ nvm use              # or: nvm install
 npm ci
 npm run build        # tsc -> dist/ (CommonJS: kernel + conformance runners, for node)
 npm run build:web    # tsc -> ../mug/webclient/ (ES modules: kernel + client, for the browser)
+npm run vendor:three # copy three.js to ../mug/webclient/vendor/ (after a new version)
 npm run conformance  # run the twin over the shared vectors
 npm run check        # type-check the CJS project (kernel + conformance)
 npm run check:web    # type-check the web project (kernel + client)

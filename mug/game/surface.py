@@ -39,6 +39,7 @@ from mug.game.types import SurfaceCommand
 
 _Number = int | float
 _Point = tuple[_Number, _Number]
+_Place = tuple[_Number, _Number, _Number]
 
 
 class Surface:
@@ -292,6 +293,192 @@ class Surface:
             angle=angle,
             **common,
         )
+
+    # -- drawing in three dimensions ---------------------------------------------
+    #
+    # A position is ``(x, y, height)`` in the units of the environment. A drawing
+    # that has one of these calls is a 3D picture, and the 2D calls above are
+    # drawn on top of it. The study places each light: with no light, the shapes
+    # have their plain colours and no shading.
+
+    def box(
+        self,
+        object_id: str,
+        *,
+        corner: _Place,
+        size: _Place,
+        color: str = "#888888",
+        yaw: _Number | None = None,
+        alpha: _Number | None = None,
+        glow: bool = False,
+    ) -> None:
+        """Draw a box. ``corner`` is its lowest corner and ``size`` its three sides."""
+        self._solid(
+            "box", object_id, at=corner, sides=size, color=color, yaw=yaw, alpha=alpha,
+            glow=glow,
+        )  # fmt: skip
+
+    def sphere(
+        self,
+        object_id: str,
+        *,
+        at: _Place,
+        radius: _Number,
+        color: str = "#888888",
+        alpha: _Number | None = None,
+        glow: bool = False,
+    ) -> None:
+        """Draw a ball with its centre at ``at``."""
+        self._solid(
+            "sphere", object_id, at=at, radius=radius, color=color, alpha=alpha,
+            glow=glow,
+        )  # fmt: skip
+
+    def capsule(
+        self,
+        object_id: str,
+        *,
+        at: _Place,
+        radius: _Number,
+        height: _Number,
+        color: str = "#888888",
+        alpha: _Number | None = None,
+        glow: bool = False,
+    ) -> None:
+        """Draw a pill that stands up. ``at`` is the middle of its bottom."""
+        self._solid(
+            "capsule", object_id, at=at, radius=radius, height=height, color=color,
+            alpha=alpha, glow=glow,
+        )  # fmt: skip
+
+    def disc(
+        self,
+        object_id: str,
+        *,
+        at: _Place,
+        radius: _Number,
+        height: _Number = 0.02,
+        color: str = "#888888",
+        alpha: _Number | None = None,
+        glow: bool = False,
+    ) -> None:
+        """Draw a flat round plate. ``at`` is the middle of its bottom."""
+        self._solid(
+            "disc", object_id, at=at, radius=radius, height=height, color=color,
+            alpha=alpha, glow=glow,
+        )  # fmt: skip
+
+    def beam(
+        self,
+        object_id: str,
+        *,
+        start: _Place,
+        end: _Place,
+        width: _Number = 0.02,
+        color: str = "#ffffff",
+        alpha: _Number | None = None,
+        glow: bool = True,
+    ) -> None:
+        """Draw a straight bar from ``start`` to ``end``."""
+        self._solid(
+            "beam", object_id, at=start, end=end, radius=width / 2, color=color,
+            alpha=alpha, glow=glow,
+        )  # fmt: skip
+
+    def label(
+        self,
+        object_id: str,
+        text: str,
+        *,
+        at: _Place,
+        size: _Number = 0.2,
+        color: str = "#ffffff",
+    ) -> None:
+        """Draw text in the world. It turns to face the camera."""
+        self._solid("label", object_id, text=text, at=at, radius=size, color=color)
+
+    def model(
+        self,
+        object_id: str,
+        name: str,
+        *,
+        at: _Place,
+        yaw: _Number | None = None,
+        scale: _Number = 1,
+    ) -> None:
+        """Draw a 3D model file. ``name`` is the name of a declared asset (a
+        ``.glb`` file). The model does not play its animations."""
+        self._solid("model", object_id, name=name, at=at, yaw=yaw, scale=scale)
+
+    def sun(
+        self,
+        object_id: str,
+        *,
+        toward: _Place,
+        color: str = "#ffffff",
+        strength: _Number = 1,
+        shadows: bool = False,
+    ) -> None:
+        """Light all of the world from far away. ``toward`` is the direction in
+        which the light goes."""
+        self._solid(
+            "sun", object_id, at=toward, color=color, strength=strength,
+            shadows=shadows,
+        )  # fmt: skip
+
+    def lamp(
+        self,
+        object_id: str,
+        *,
+        at: _Place,
+        color: str = "#ffffff",
+        strength: _Number = 1,
+        reach: _Number = 10,
+    ) -> None:
+        """Light the world from one point, out to the distance ``reach``."""
+        self._solid(
+            "lamp", object_id, at=at, color=color, strength=strength, radius=reach
+        )
+
+    def daylight(
+        self, object_id: str, *, color: str = "#ffffff", strength: _Number = 0.5
+    ) -> None:
+        """Light each side of each shape equally. It makes no shadows."""
+        self._solid("daylight", object_id, color=color, strength=strength)
+
+    def sky(self, color: str, *, fog: _Number | None = None) -> None:
+        """Give the colour behind the world. With ``fog``, the shapes go to this
+        colour at that distance."""
+        self._solid("sky", "sky", color=color, radius=fog)
+
+    def eyes(
+        self,
+        *,
+        at: _Place,
+        yaw: _Number,
+        pitch: _Number = 0,
+        fov: _Number = 75,
+    ) -> None:
+        """Put the camera at ``at``. ``yaw`` is the direction on the ground, in
+        radians from the x axis. ``pitch`` is the angle up from level. ``fov`` is
+        how wide the camera sees from top to bottom, in degrees."""
+        self._solid("eyes", "eyes", at=at, yaw=yaw, pitch=pitch, fov=fov)
+
+    def _solid(self, op: str, object_id: str, **fields: Any) -> None:
+        """Add one 3D command. It is sent again on each frame."""
+        try:
+            command = SurfaceCommand(
+                op=op,  # pyright: ignore[reportArgumentType]
+                id=object_id,
+                **_present(fields),
+            )
+        except ValueError as why:
+            # shortcut: a game on the server has no 3D commands in its frozen
+            # record; add them to the record when a server game needs 3D.
+            raise NotImplementedError(
+                "A 3D drawing works only in a game with client_side=True."
+            ) from why
+        self._ephemeral.append(command)
 
     # -- building one command ----------------------------------------------------
 

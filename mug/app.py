@@ -219,6 +219,9 @@ def _add_assets(app: FastAPI, store: Store, staged: Mapping[str, StagedAsset]) -
         return
     index = by_digest(staged)
 
+    # The second address ends in a file name. A package file needs it: the
+    # browser reads the name and the version of a package from its file name.
+    @app.get("/assets/{digest_hex}/{file_name}")
     @app.get("/assets/{digest_hex}")
     async def asset(digest_hex: str) -> Response:  # pyright: ignore[reportUnusedFunction]
         found = index.get(digest_hex)

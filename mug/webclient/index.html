@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MUG</title>
     <link rel="stylesheet" href="/static/app.css" />
+    <!-- The loader of 3D model files asks for "three" by name. Nothing is
+         loaded here: a game loads it when it draws in 3D. -->
+    <script type="importmap">
+      { "imports": { "three": "/static/vendor/three/three.module.min.js" } }
+    </script>
   </head>
   <body>
     <div class="app">

@@ -45,6 +45,7 @@ with what the sheet does hold.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -64,6 +65,7 @@ _MEDIA_TYPES: Final[Mapping[str, str]] = {
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".svg": "image/svg+xml",
+    ".glb": "model/gltf-binary",
 }
 
 # An asset is loaded before the activity that draws it, so the game never opens on
@@ -250,6 +252,12 @@ def Sheet(
     )
 
 
+def package_asset(path: str) -> str:
+    """Return the asset name of one package file. An asset name has only small
+    letters, digits and dashes, and the name of a package file has more."""
+    return "package-" + re.sub(r"[^a-z0-9]+", "-", Path(path).name.lower()).strip("-")
+
+
 def _media_type_of(path: str) -> str | None:
     """Return the media type one file suffix means, or None for an unknown one."""
     return _MEDIA_TYPES.get(Path(path).suffix.lower())
@@ -406,6 +414,7 @@ __all__ = [
     "asset_manifest",
     "asset_url",
     "by_digest",
+    "package_asset",
     "read_assets",
     "read_atlas",
     "resolve_sheets",

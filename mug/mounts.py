@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from mug.agents import AgentGameSpec, TurnBasedGameSpec
+from mug.content.assets import package_asset
 from mug.content.players import Bot, Human, Model
 from mug.content.seats import (
     DeriveId,
@@ -46,9 +47,19 @@ from mug.content.seats import (
 )
 from mug.content.study import Conversation, GameActivity, Study
 from mug.game.browser import BrowserGameSpec, BrowserPartner
-from mug.game.browser_program import BrowserRefused, drawing_for, seating_for
+from mug.game.browser_program import (
+    BrowserRefused,
+    controls_for,
+    drawing_for,
+    seating_for,
+)
 from mug.game.controllers import HeuristicController, OnnxController
-from mug.game.environments import bundle_for, imported_roots, pins_for
+from mug.game.environments import (
+    bundle_for,
+    imported_roots,
+    pins_for,
+    with_dependencies_pinned,
+)
 from mug.game.runtime import hud_band
 from mug.game.spec import GameSpec
 from mug.game.standard import seated_env, solo_factory
@@ -183,7 +194,10 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
     """
     seating = ""
     partner = None
+    acting = ""
     try:
+        if plays.controls is not None:
+            acting = controls_for(plays.controls)
         if len(plays.found.agents) > 1:
             functions, network = _partners(plays)
             (person,) = [
@@ -203,7 +217,14 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
         raise MountRefused(f"the game {plays.key!r}: {why}") from why
     # What the browser installs: what the environment imports, and what the
     # partners and the drawing import.
-    pins, local = pins_for(imported_roots(seating + drawing))
+    pins, local = pins_for(imported_roots(seating + drawing + acting))
+    # A package file of the study is not on PyPI: the browser gets the file. What
+    # the package depends on is still pinned to the versions of this server.
+    served = {_dist_of(one) for one in plays.packages}
+    kept = {*plays.found.requires, *pins}
+    if served:
+        pinned = with_dependencies_pinned(tuple(sorted(kept)))
+        kept = {one for one in pinned if _dist_of(one) not in served}
     if local:
         raise MountRefused(
             f"the game {plays.key!r} runs in a browser, and its program imports "
@@ -211,8 +232,10 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
         )
     return BrowserGameSpec(
         channel_key=CHANNEL,
-        source_bundle=bundle_for(plays.env, plays.found) + seating + drawing,
-        requires=tuple(sorted({*plays.found.requires, *pins})),
+        source_bundle=bundle_for(plays.env, plays.found) + seating + drawing + acting,
+        requires=tuple(sorted(kept)),
+        controls=plays.controls is not None,
+        packages=tuple((package_asset(one), one) for one in plays.packages),
         action_bindings=dict(plays.bindings),
         default_action=plays.idle_action,
         # shortcut: each participant gets the same first state; add a seed for
@@ -226,6 +249,13 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
         countdown_seconds=0 if plays.start_button else 3,
         partner=partner or None,
     )
+
+
+def _dist_of(written: str) -> str:
+    """Return the package name in a pin (``a_b==1.0``) or in the name of a package
+    file (``a_b-1.0-py3-none-any.whl``), in one spelling."""
+    name = written.split("-")[0] if written.endswith(".whl") else written.split("==")[0]
+    return name.strip().lower().replace("_", "-").replace(".", "-")
 
 
 def _partners(plays: GameActivity) -> tuple[dict[Any, Any], tuple[Any, Any] | None]:

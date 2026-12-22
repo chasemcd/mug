@@ -27,9 +27,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from mug.game.browser import BrowserGameSpec
-from mug.game.determinism import state_hash, state_hash_chain
+from mug.game.determinism import plain_action, state_hash, state_hash_chain
 from mug.game.runtime import EpisodeSummary
 from mug.game.trajectory import TrajectoryFrame
 from mug.kernel import Digest
@@ -78,7 +79,7 @@ class _ReferenceRun:
 
 def _reference_run(
     spec: BrowserGameSpec,
-    actions: list[int],
+    actions: list[Any],
     seat_key: str,
     partner_actions: Sequence[int] = (),
 ) -> _ReferenceRun:
@@ -123,7 +124,7 @@ def _reference_run(
         trajectory.append(
             TrajectoryFrame(
                 frame_number=index,
-                actions={seat_key: int(action)},
+                actions={seat_key: plain_action(action)},
                 observations={seat_key: state.observation},
                 rewards={seat_key: state.reward},
                 terminated=state.terminated,
@@ -159,7 +160,7 @@ def _visual_fallback(summary: EpisodeSummary, reason: str) -> VerificationReport
 def verify_browser_episode(
     spec: BrowserGameSpec,
     *,
-    actions: list[int],
+    actions: list[Any],
     summary: EpisodeSummary,
     partner_actions: Sequence[int] = (),
 ) -> VerificationReport:

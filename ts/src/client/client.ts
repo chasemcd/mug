@@ -33,6 +33,8 @@ import {
 import { WireEnv, idempotencyKey } from './wire.js';
 import {
   BrowserManifest,
+  MouseState,
+  stillMouse,
   playBrowserEpisode,
   preloadBrowserGame,
   BrowserRuntime,
@@ -171,6 +173,9 @@ export class ParticipantClient {
   // The presses not yet played, and the game that counts presses (or null).
   private readonly taps: number[] = [];
   private tapped: BrowserManifest | null = null;
+  // The mouse of a game with a `controls` function, and how to give it back.
+  private readonly mouse: MouseState = stillMouse();
+  private dropMouse: (() => void) | null = null;
   // The two panes of a composed activity, or null when the activity is one screen.
   private panes: Panes | null = null;
   private inputMode: 'server' | 'browser' = 'server';
@@ -215,20 +220,76 @@ export class ParticipantClient {
     }
   }
 
+  // In a game that has the mouse, "W" with Shift down is the key "w". If it were
+  // not, a letter let go while Shift is down would stay pressed.
+  private keyOf(event: KeyboardEvent): string {
+    return this.dropMouse !== null && event.key.length === 1
+      ? event.key.toLowerCase()
+      : event.key;
+  }
+
+  // Take the mouse for the game: the pointer goes away when the participant
+  // clicks the picture, and its movement is added up for each frame.
+  private takeMouse(canvas: HTMLCanvasElement): void {
+    const mouse = this.mouse;
+    const ours = (): boolean => document.pointerLockElement === canvas;
+    const lock = (): void => {
+      if (!ours()) void canvas.requestPointerLock();
+    };
+    const move = (event: MouseEvent): void => {
+      if (!ours()) return;
+      mouse.dx += event.movementX;
+      mouse.dy += event.movementY;
+    };
+    const button = (event: MouseEvent): void => {
+      if (!ours()) return;
+      const down = event.type === 'mousedown';
+      if (event.button === 0) mouse.left = down;
+      if (event.button === 2) mouse.right = down;
+      if (down && event.button === 0) mouse.clickedLeft = true;
+      if (down && event.button === 2) mouse.clickedRight = true;
+      event.preventDefault();
+    };
+    const released = (): void => {
+      // The game goes on without the mouse until the participant clicks again.
+      if (!ours()) mouse.left = mouse.right = false;
+      this.report(ours() ? 'playing...' : 'click the game to use the mouse', true);
+    };
+    const noMenu = (event: Event): void => event.preventDefault();
+    canvas.addEventListener('click', lock);
+    canvas.addEventListener('contextmenu', noMenu);
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mousedown', button);
+    document.addEventListener('mouseup', button);
+    document.addEventListener('pointerlockchange', released);
+    canvas.style.cursor = 'crosshair';
+    this.dropMouse = (): void => {
+      canvas.removeEventListener('click', lock);
+      canvas.removeEventListener('contextmenu', noMenu);
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('mousedown', button);
+      document.removeEventListener('mouseup', button);
+      document.removeEventListener('pointerlockchange', released);
+      if (ours()) document.exitPointerLock();
+      Object.assign(mouse, stillMouse());
+    };
+  }
+
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (this.typing()) {
       return;
     }
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    const key = this.keyOf(event);
+    if (key === 'ArrowLeft' || key === 'ArrowRight' || (this.dropMouse && key === ' ')) {
       event.preventDefault();
     }
-    if (!this.pressed.has(event.key)) {
+    if (!this.pressed.has(key)) {
       // A press counts when the key arrives. A held key repeats key down events,
       // and those are not new presses.
-      this.pressed.add(event.key);
+      this.pressed.add(key);
       if (this.tapped !== null && this.taps.length < 8) {
         const action = tapAction(
-          event.key,
+          key,
           this.pressed,
           this.tapped.action_bindings,
           this.tapped.action_chords ?? [],
@@ -247,7 +308,7 @@ export class ParticipantClient {
     if (this.typing()) {
       return;
     }
-    if (this.pressed.delete(event.key) && this.inputMode === 'server') {
+    if (this.pressed.delete(this.keyOf(event)) && this.inputMode === 'server') {
       this.session.sendInput([...this.pressed]);
     }
   };
@@ -560,6 +621,8 @@ export class ParticipantClient {
     this.gameContainer = container;
     this.renderer = createRenderer(canvas, {
       assets: this.assets,
+      addressOf: (name) => this.assets.url(name),
+      onTrouble: (text) => this.report(text, false),
       logical: { w: canvas.width, h: canvas.height },
     });
     this.fitting = { canvas, container, body: app, size: drawn };
@@ -850,6 +913,9 @@ export class ParticipantClient {
     }
     this.tapped = manifest.input_mode === 'single_keystroke' ? manifest : null;
     this.taps.length = 0;
+    if (manifest.controls && this.fitting) {
+      this.takeMouse(this.fitting.canvas);
+    }
     const cover = this.showLoading();
     try {
       this.startPreload(manifest);
@@ -866,6 +932,7 @@ export class ParticipantClient {
         renderer: this.renderer ?? undefined,
         pressed: this.pressed,
         taps: this.taps,
+        mouse: this.mouse,
         hash: this.config.env.hash,
         onStatus: (text) => this.report(text, true),
         onPart: async (part) => {
@@ -1015,6 +1082,8 @@ export class ParticipantClient {
     this.pressed.clear();
     this.taps.length = 0;
     this.tapped = null;
+    this.dropMouse?.();
+    this.dropMouse = null;
     this.renderer = null;
   }
 }

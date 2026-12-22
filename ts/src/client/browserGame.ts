@@ -39,9 +39,21 @@ def _reset(seed):
     return [float(x) for x in obs]
 
 
+_action = None
+
+
+def _act(keys, dx, dy, left, right):
+    # The controls function of the study makes the action of this frame. The
+    # action stays here, and its text goes to the page for the record.
+    global _action
+    _action = act(keys, dx, dy, left, right)
+    return _mug_json.dumps(_action)
+
+
 def _step(action):
     global _last_obs
-    obs, reward, terminated, truncated, _info = _env.step(int(action))
+    held = _action if action is None else int(action)
+    obs, reward, terminated, truncated, _info = _env.step(held)
     _last_obs = obs
     return [
         [float(x) for x in obs],
@@ -60,7 +72,7 @@ def _obs_hash():
 
 
 def _action_hash(action):
-    return _mug_state_hash_hex(int(action))
+    return _mug_state_hash_hex(_action if action is None else int(action))
 
 
 def _partner_obs():
@@ -106,6 +118,10 @@ export interface BrowserManifest {
   default_action: number;
   /** `single_keystroke`: one press is one action, however long the key is held. */
   input_mode?: string;
+  /** The study has a `controls` function: it makes the action from keys and mouse. */
+  controls?: boolean;
+  /** The package files to install: the name of the asset, and of the file. */
+  packages?: [string, string][];
   partner?: PartnerManifest | null;
   hooks: string[];
   requires: string[];
@@ -140,8 +156,37 @@ export interface EpisodeBoundary {
 export interface EpisodeRun {
   transitions: GameTransition[];
   boundary: EpisodeBoundary;
-  actions: number[];
+  actions: JsonValue[];
   partnerActions: number[];
+}
+
+/** What the mouse did since the last frame. The page adds to it; a frame reads it. */
+export interface MouseState {
+  dx: number;
+  dy: number;
+  left: boolean;
+  right: boolean;
+  /** The button went down since the last frame, even if it is up again now. */
+  clickedLeft: boolean;
+  clickedRight: boolean;
+}
+
+/** Read the mouse for one frame, and start the count of the next frame. */
+export function readMouse(mouse: MouseState): [number, number, boolean, boolean] {
+  const read: [number, number, boolean, boolean] = [
+    mouse.dx,
+    mouse.dy,
+    mouse.left || mouse.clickedLeft,
+    mouse.right || mouse.clickedRight,
+  ];
+  mouse.dx = mouse.dy = 0;
+  mouse.clickedLeft = mouse.clickedRight = false;
+  return read;
+}
+
+/** A mouse that did nothing. */
+export function stillMouse(): MouseState {
+  return { dx: 0, dy: 0, left: false, right: false, clickedLeft: false, clickedRight: false };
 }
 
 // A minimal view of the Pyodide interop surface this module uses.
@@ -158,10 +203,13 @@ interface PyodideInterface {
 /** The ready Pyodide runtime handle the step loop uses. */
 export interface BrowserRuntime {
   reset: (seed: number) => unknown;
-  step: (action: number) => PyProxy;
+  /** Step with a whole number, or with `null` for the action that `act` made. */
+  step: (action: number | null) => PyProxy;
+  /** Make the action of this frame with the study's function; return it as JSON. */
+  act: ((keys: string[], dx: number, dy: number, left: boolean, right: boolean) => string) | null;
   commands: () => PyProxy;
   obsHash: () => string;
-  actionHash: (action: number) => string;
+  actionHash: (action: number | null) => string;
   /** The built partner, or null: then the seat holds its default action. */
   partner: Partner | null;
   partnerObservation: (() => PyProxy) | null;
@@ -173,7 +221,7 @@ export interface EpisodePart {
   first_frame: number;
   final: boolean;
   transitions: GameTransition[];
-  actions: number[];
+  actions: JsonValue[];
   partner_actions: number[];
   boundary?: EpisodeBoundary | undefined;
 }
@@ -184,6 +232,8 @@ export interface EpisodeOptions {
   pressed: Set<string>;
   /** The actions of the presses not yet played (`single_keystroke`). */
   taps?: number[] | undefined;
+  /** The mouse, for a game with a `controls` function. */
+  mouse?: MouseState | undefined;
   hash: HashBytes;
   onStatus?: ((text: string) => void) | undefined;
   // Called with each slice of the run, and with the last one when the episode
@@ -213,7 +263,7 @@ function transitionFor(
   manifest: BrowserManifest,
   runtime: BrowserRuntime,
   frame: number,
-  action: number,
+  action: number | null,
 ): GameTransition {
   // The state and action digests come from the shared Python hook, so the server
   // re-computes the identical values when it re-executes the run to verify it.
@@ -397,6 +447,16 @@ export async function preloadBrowserGame(
     onStatus?.('installing ' + requirement + '...');
     await micropip.install(requirement);
   }
+  // A package file of the study. The address ends in the file name, because
+  // the installer reads the name and the version of the package from it.
+  for (const [name, file] of manifest.packages ?? []) {
+    const address = options.addressOf?.(name);
+    if (!address) {
+      throw new Error('the study declared no package file named ' + file);
+    }
+    onStatus?.('installing ' + file + '...');
+    await micropip.install(new URL(address + '/' + file, location.href).href);
+  }
   await pyodide.runPythonAsync(manifest.source_bundle);
   // The state-hash hook the server ships, so the client hashes state the exact
   // way the server re-computes it. It runs before the driver, which uses it.
@@ -416,10 +476,13 @@ export async function preloadBrowserGame(
       ? (pyodide.globals.get('_partner_acts') as (action: number) => void)
       : null,
     reset: pyodide.globals.get('_reset') as (seed: number) => unknown,
-    step: pyodide.globals.get('_step') as (action: number) => PyProxy,
+    step: pyodide.globals.get('_step') as BrowserRuntime['step'],
+    act: manifest.controls
+      ? (pyodide.globals.get('_act') as NonNullable<BrowserRuntime['act']>)
+      : null,
     commands: pyodide.globals.get('_commands') as () => PyProxy,
     obsHash: pyodide.globals.get('_obs_hash') as () => string,
-    actionHash: pyodide.globals.get('_action_hash') as (action: number) => string,
+    actionHash: pyodide.globals.get('_action_hash') as BrowserRuntime['actionHash'],
   };
 }
 
@@ -471,7 +534,8 @@ export async function playBrowserEpisode(
   const transitions: GameTransition[] = [];
   // The action sequence the client reports, so the server re-executes the run
   // under the same inputs and verifies the state-hash chain it produced.
-  const actions: number[] = [];
+  const actions: JsonValue[] = [];
+  const mouse = options.mouse ?? stillMouse();
   // What the partner did on the same frames. The server cannot score the
   // network, so it replays these when it runs the episode again.
   const partnerActions: number[] = [];
@@ -505,7 +569,17 @@ export async function playBrowserEpisode(
   await screenFrame(performance.now());
   let due = performance.now();
   while (frame < manifest.max_steps) {
-    const action = actionFor(manifest, pressed, taps);
+    // With a `controls` function, Python makes the action and keeps it; the
+    // page keeps its text for the record and steps with `null`.
+    let action: number | null = null;
+    let recorded: JsonValue;
+    if (runtime.act) {
+      const keys = [...pressed].map((key) => (key.length === 1 ? key.toLowerCase() : key));
+      recorded = JSON.parse(runtime.act(keys, ...readMouse(mouse))) as JsonValue;
+    } else {
+      action = actionFor(manifest, pressed, taps);
+      recorded = action;
+    }
     if (manifest.partner && runtime.partnerActs) {
       if (runtime.partner && runtime.partnerObservation) {
         const seen = runtime.partnerObservation().toJs() as number[];
@@ -522,7 +596,7 @@ export async function playBrowserEpisode(
     // The hash reads the post-step observation the driver holds, so it binds to
     // this frame; take it before the next step overwrites the driver state.
     transitions.push(transitionFor(manifest, runtime, frame, action));
-    actions.push(action);
+    actions.push(recorded);
     await drawFrame(frame, false);
     await report(false, undefined);
 

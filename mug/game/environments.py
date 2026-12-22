@@ -137,7 +137,7 @@ class Derived:
         return self.api == "pettingzoo-aec"
 
 
-def derive(source: EnvFactory, /) -> Derived:
+def derive(source: EnvFactory, /, *, action_has_parts: bool = False) -> Derived:
     """Read one whole game activity off the environment a study named.
 
     ``source`` takes no arguments and returns a ``gymnasium.Env``, a PettingZoo
@@ -150,10 +150,15 @@ def derive(source: EnvFactory, /) -> Derived:
     ``reset`` is refused rather than guessed at. A study with an environment of its own
     wraps it, which is a small wrapper, and the platform then has one path that is
     always tested.
+
+    ``action_has_parts`` says that the study makes the action itself (``controls=``),
+    so the names in a dictionary action space are the parts of one action and not
+    several agents.
     """
     built, build, module = _build(source)
     api = _api_of(built)
-    _refuse_one_agent_that_is_really_several(built, api)
+    if not action_has_parts:
+        _refuse_one_agent_that_is_really_several(built, api)
     agents = _agents_of(built, api)
     keys, default = _keys_of(built)
     requires, blocks = _travels(source, module)

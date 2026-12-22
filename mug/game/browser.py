@@ -17,6 +17,7 @@ refused. The bundle carries no secret material and no private manifest data.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -135,6 +136,12 @@ class BrowserGameSpec:
     # Whether the observation of each frame is recorded. The seed is recorded
     # always, so a run that repeats can be made again without them.
     record_observations: bool = False
+    # The study has a ``controls`` function: the browser gives it the keys and
+    # the mouse on each frame, and the function gives the action.
+    controls: bool = False
+    # The package files that the browser installs: the name of the declared asset,
+    # and the name of the file.
+    packages: tuple[tuple[str, str], ...] = ()
     server_notes: str | None = field(default=None)
 
     def __post_init__(self) -> None:
@@ -200,6 +207,8 @@ def client_manifest(
         "action_chords": chords(spec.action_bindings),
         "default_action": spec.default_action,
         "input_mode": spec.input_mode,
+        "controls": spec.controls,
+        "packages": [list(one) for one in spec.packages],
         "seed": spec.seed,
         "hooks": list(spec.hooks),
         "fps": spec.fps,
@@ -289,11 +298,34 @@ def parse_client_part(
     return ClaimedPart(
         first_frame=first_frame,
         transitions=transitions,
-        actions=_whole_numbers(data.get("actions")),
+        actions=_actions(data.get("actions")),
         partner_actions=_whole_numbers(data.get("partner_actions")),
         final=final,
         boundary=cast("dict[str, Any] | None", boundary) if final else None,
     )
+
+
+# The most characters of one action that a ``controls`` function made.
+_MOST_ACTION = 1024
+
+
+def _actions(value: object) -> list[Any]:
+    """Read the reported actions of one person.
+
+    An action is a whole number, or the list or dictionary of plain values that
+    the ``controls`` function of the study made. An action that is neither, or
+    that is too large, is left out, and then the run does not verify.
+    """
+    if not isinstance(value, list):
+        return []
+    kept: list[Any] = []
+    for one in cast("list[Any]", value):
+        if isinstance(one, list | dict):
+            if len(json.dumps(one)) <= _MOST_ACTION:
+                kept.append(one)
+        elif isinstance(one, int) and not isinstance(one, bool):
+            kept.append(one)
+    return kept
 
 
 def _whole_numbers(value: object) -> list[int]:

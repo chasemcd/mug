@@ -107,7 +107,7 @@ class GymEnv:
         observation, info = self._env.reset(seed=self._seed)
         return StepResult(_jsonable(observation), 0.0, False, False, _info(info))
 
-    def step(self, action: int) -> StepResult:
+    def step(self, action: Any) -> StepResult:
         """Step one action and return the observation, reward, flags, and metrics."""
         observation, reward, terminated, truncated, info = self._env.step(action)
         return StepResult(

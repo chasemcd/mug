@@ -37,7 +37,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from mug.game.determinism import state_hash, state_hash_chain
+from mug.game.determinism import plain_action, state_hash, state_hash_chain
 from mug.kernel import Digest
 from mug.replay.types import (
     DeterministicStateHashCheck,
@@ -138,7 +138,7 @@ def replay_episode(
     env.reset()
     frame_hashes: list[Digest] = []
     for action in actions:
-        state = env.step(int(action))
+        state = env.step(plain_action(action))
         frame_hashes.append(state_hash(state))
 
     if recorded_state_hashes is None:
@@ -181,7 +181,7 @@ def fork_replay(
     prefix_hashes: list[Digest] = []
     snapshot: object = None
     for index in range(fork_frame + 1):
-        state = env.step(int(actions[index]))
+        state = env.step(plain_action(actions[index]))
         prefix_hashes.append(state_hash(state))
         if index == fork_frame:
             snapshot = env.snapshot()
@@ -189,7 +189,7 @@ def fork_replay(
     env.restore(snapshot)
     branch_hashes: list[Digest] = []
     for action in branch_actions:
-        state = env.step(int(action))
+        state = env.step(plain_action(action))
         branch_hashes.append(state_hash(state))
 
     # A branch diverges when its trajectory leaves the recorded one: the recorded
@@ -213,7 +213,7 @@ def _recorded_tail(
         env.step(int(actions[index]))
     tail: list[Digest] = []
     for index in range(fork_frame + 1, len(actions)):
-        state = env.step(int(actions[index]))
+        state = env.step(plain_action(actions[index]))
         tail.append(state_hash(state))
     return tail
 

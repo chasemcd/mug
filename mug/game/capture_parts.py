@@ -30,6 +30,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
+from mug.game.determinism import plain_action
 from mug.kernel import ArtifactRef, CommandReceipt, CommandTypeRef, compute_digest
 from mug.kernel.privacy import DataHandlingRef
 from mug.runtime import CommandContext, commit_command, result_ref
@@ -111,7 +112,7 @@ class ClaimedPart:
 
     first_frame: int
     transitions: list[dict[str, Any]]
-    actions: list[int]
+    actions: list[Any]
     partner_actions: list[int]
     final: bool
     boundary: dict[str, Any] | None = None
@@ -149,7 +150,7 @@ def parse_claim(data: bytes) -> ClaimedPart:
     return ClaimedPart(
         first_frame=int(loaded["first_frame"]),
         transitions=list(loaded["transitions"]),
-        actions=[int(one) for one in loaded["actions"]],
+        actions=[plain_action(one) for one in loaded["actions"]],
         partner_actions=[int(one) for one in loaded["partner_actions"]],
         final=bool(loaded["final"]),
         boundary=loaded.get("boundary"),
@@ -347,7 +348,7 @@ class AssembledRun:
     """Every part of one run, joined back into the whole the client reported."""
 
     transitions: list[dict[str, Any]]
-    actions: list[int]
+    actions: list[Any]
     partner_actions: list[int]
     boundary: dict[str, Any] | None
     closed: bool
@@ -368,7 +369,7 @@ async def assemble(
     to arrive in, so verification and capture are unchanged by any of this.
     """
     transitions: list[dict[str, Any]] = []
-    actions: list[int] = []
+    actions: list[Any] = []
     partner_actions: list[int] = []
     boundary: dict[str, Any] | None = None
     closed = False
@@ -407,9 +408,10 @@ def unsealed_runs(store: Store, *, before: str) -> list[CaptureProgress]:
         if str(held.get("updated_at", "")) >= before:
             continue
         progress = read_progress(store, str(held["episode_id"]))
-        if progress is not None and progress_aggregate_id(
-            progress.run.episode_id
-        ) == aggregate_id:
+        if (
+            progress is not None
+            and progress_aggregate_id(progress.run.episode_id) == aggregate_id
+        ):
             found.append(progress)
     return found
 
@@ -441,8 +443,7 @@ async def mark_sealed(
 def parts_of(frames: Sequence[Any], *, size: int = FRAMES_PER_PART) -> list[range]:
     """Return the frame ranges one run is reported in, for a client or a test."""
     return [
-        range(at, min(at + size, len(frames)))
-        for at in range(0, len(frames), size)
+        range(at, min(at + size, len(frames))) for at in range(0, len(frames), size)
     ]
 
 

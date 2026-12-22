@@ -27,6 +27,7 @@
  * sprite atlas. A name the table does not hold draws nothing rather than a
  * placeholder: an environment must not be able to silently render a missing sprite.
  */
+import { Scene3D, isSolid } from './scene3d.js';
 /**
  * How small a line of text may be shrunk to fit. Below this nobody can read it,
  * so it is better to run past the edge and be seen to be wrong.
@@ -56,6 +57,8 @@ class Canvas2DRenderer {
         this.places = new Map();
         this.ephemeral = [];
         this.animating = false;
+        // The 3D picture behind this one. It is made when a 3D command first arrives.
+        this.solid = null;
         this.sentImage = null;
         const ctx = canvas.getContext('2d');
         if (ctx === null) {
@@ -98,6 +101,7 @@ class Canvas2DRenderer {
             : value * Math.max(this.width, this.height);
     }
     draw(packet) {
+        var _a, _b, _c;
         if (packet.keyframe) {
             // A keyframe is the whole scene, so nothing survives it that is not in it.
             this.objects.clear();
@@ -105,7 +109,15 @@ class Canvas2DRenderer {
             this.places.clear();
         }
         const ephemeral = [];
+        const solid = packet.commands.filter(isSolid);
+        if (solid.length > 0 || this.solid !== null) {
+            (_a = this.solid) !== null && _a !== void 0 ? _a : (this.solid = new Scene3D(this.canvas, (_b = this.options.addressOf) !== null && _b !== void 0 ? _b : (() => null), (_c = this.options.onTrouble) !== null && _c !== void 0 ? _c : (() => undefined)));
+            this.solid.draw(solid);
+        }
         for (const command of packet.commands) {
+            if (isSolid(command)) {
+                continue;
+            }
             // Every identified object is tracked, then kept or redrawn. Tweening used to
             // be tied to persistence, so a study that asked a redrawn sprite to move
             // smoothly was ignored and its object jumped a whole square per frame.

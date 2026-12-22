@@ -69,13 +69,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 
 from mug.authoring import Comparison
 from mug.content import order as ordering
-from mug.content.assets import Asset, resolve_sheets
+from mug.content.assets import Asset, package_asset, resolve_sheets
 from mug.content.players import Human, Model, Seating
 from mug.content.types import ContentBody, ContentSpec, FormField, FormSpec
 from mug.conversation.workspace import Document
@@ -319,6 +320,8 @@ class GameActivity:
     size: tuple[int, int] | None = None
     chat: Conversation | None = None
     start_button: bool = False
+    controls: Any = None
+    packages: tuple[str, ...] = ()
 
     @property
     def rate(self) -> int | None:
@@ -386,11 +389,13 @@ def Game(
     keys: Mapping[str, int] | None = None,
     held_actions: bool | None = None,
     default_action: int | None = None,
+    controls: Any = None,
     fps: int | None = None,
     render: Any = None,
     scene: Any = None,
     hud: Any = None,
     assets: Sequence[Asset] = (),
+    packages: Sequence[str] = (),
     episodes: int = 1,
     between: str | None = None,
     caption: str | None = None,
@@ -431,6 +436,18 @@ def Game(
         ``False`` if a key acts one time for each press (a grid, a card game).
     ``default_action``
         The action of a frame on which no key is down.
+    ``controls``
+        A function of your own for a game that uses the mouse, or that has an
+        action with more than one part. Write it in place of ``keys``. It gets
+        the keys that are down and the mouse, and it returns the action of the
+        frame: ``def controls(keys, mouse): return {"turn": mouse.dx * 0.002,
+        "fire": mouse.left}``. ``keys`` is a set of key names (``"w"``, ``" "``,
+        ``"ArrowLeft"``). ``mouse.dx`` and ``mouse.dy`` are how far the mouse
+        moved since the last frame. ``mouse.left`` and ``mouse.right`` are true
+        while the button is down, and for one frame after a quick click. The
+        action is a number, a list, or a dictionary of plain values. The game
+        takes the mouse when the participant clicks on it. The game must have
+        ``client_side=True``.
     ``fps``
         The number of frames in one second. Without it, the ``render_fps`` of the
         environment is used.
@@ -471,6 +488,11 @@ def Game(
         seed can be played again from them. Set it to ``True`` for an
         environment that does not.
 
+    ``packages``
+        The package files (``.whl``) of an environment that the browser cannot
+        get from PyPI: ``packages=["arena-0.1-py3-none-any.whl"]``. The study
+        serves each file, and the browser installs it. The server must have the
+        same package installed, because it plays each run again to check it.
     ``start_button``
         ``True`` to show a "Play" button when the game is ready. The round starts
         when the participant clicks it, with no countdown. It is for a browser
@@ -485,7 +507,7 @@ def Game(
     seating = _seating(key, seats)
     talk = _talked(key, chat)
     _refuse_a_size_that_is_not_one(key, size)
-    found = _read_environment(env)
+    found = _read_environment(env, action_has_parts=controls is not None)
     if found is None:
         return Step(
             Activity(key=key, kind="game"),
@@ -511,13 +533,15 @@ def Game(
         render=render,
         scene=scene,
         hud=hud,
-        assets=tuple(assets),
+        assets=(*assets, *(_package(one) for one in packages)),
         episodes=episodes,
         between=between,
         caption=caption,
         size=size,
         chat=talk,
         start_button=start_button,
+        controls=controls,
+        packages=tuple(Path(one).name for one in packages),
     )
     if _shows_own_frames(plays):
         plays = replace(plays, render=paint_frame, scene=frame_scene)
@@ -739,7 +763,7 @@ def _talked(key: str, chat: Any) -> Conversation | None:
     )
 
 
-def _read_environment(env: Any) -> Derived | None:
+def _read_environment(env: Any, *, action_has_parts: bool = False) -> Derived | None:
     """Read the environment a study named, or answer None for what is not one.
 
     Two things reach here, and they are told apart by whether they can be **called**.
@@ -756,7 +780,7 @@ def _read_environment(env: Any) -> Derived | None:
     """
     if env is None or (not callable(env) and not isinstance(env, str)):
         return None
-    return derive(cast("EnvFactory", env))
+    return derive(cast("EnvFactory", env), action_has_parts=action_has_parts)
 
 
 def _seating(key: str, seats: Any) -> dict[Any, Any] | None:
@@ -803,6 +827,7 @@ def _refuse_what_cannot_be_played(plays: GameActivity) -> None:
     _refuse_an_unknown_agent(plays)
     _refuse_rounds_that_cannot_loop(plays)
     _refuse_a_model_that_cannot_reach_a_provider(plays)
+    _refuse_controls_it_cannot_use(plays)
     _refuse_a_person_with_no_keys(plays)
     _refuse_keys_that_do_not_say_how_they_act(plays)
     _refuse_a_game_nobody_can_see(plays)
@@ -897,6 +922,31 @@ def _refuse_a_model_that_cannot_reach_a_provider(plays: GameActivity) -> None:
         )
 
 
+def _package(path: str) -> Asset:
+    """Return the asset that serves one package file."""
+    if not path.endswith(".whl"):
+        raise ValueError(f"the package {path!r} is not a package file (.whl)")
+    return Asset(name=package_asset(path), path=path, media_type="application/zip")
+
+
+def _refuse_controls_it_cannot_use(plays: GameActivity) -> None:
+    """Refuse a ``controls`` function where the platform cannot call it."""
+    if plays.controls is None:
+        return
+    if plays.keys is not None:
+        raise ValueError(
+            f"the game {plays.key!r} has controls= and keys=. Write one of them: "
+            "controls= reads the keys itself."
+        )
+    if plays.runs != "browser":
+        # shortcut: the server path sends key names only; add the mouse to its
+        # input message when a server game needs controls=.
+        raise ValueError(
+            f"the game {plays.key!r} has controls=, and that works only in a game "
+            "that runs in the browser. Add client_side=True."
+        )
+
+
 def _refuse_a_person_with_no_keys(plays: GameActivity) -> None:
     """Refuse a person at a keyboard that is bound to nothing.
 
@@ -905,7 +955,7 @@ def _refuse_a_person_with_no_keys(plays: GameActivity) -> None:
     environment that declares none and a study that writes none leaves a participant
     pressing keys that do nothing.
     """
-    if plays.bindings or not plays.people:
+    if plays.bindings or not plays.people or plays.controls is not None:
         return
     space = next(iter(plays.found.actions.values()), "unknown")
     # shortcut: the example names two keys whatever the space is; the author

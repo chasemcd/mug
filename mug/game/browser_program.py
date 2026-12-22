@@ -335,6 +335,51 @@ def draw(observation):
 '''
 
 
+# The controls part of the program: the function of the study that makes the
+# action of a frame from the keys and the mouse.
+_CONTROLS = '''
+
+import json as _json
+
+{carried}
+
+
+class _Mouse:
+    """What the mouse did since the last frame."""
+
+    def __init__(self, dx, dy, left, right):
+        self.dx, self.dy, self.left, self.right = dx, dy, left, right
+
+
+def _plain(value):
+    # JavaScript writes 1.0 as 1 and -0.0 as 0. The record goes through it, so a
+    # whole number is made whole here, before the game or a digest uses it.
+    if isinstance(value, dict):
+        return {{key: _plain(one) for key, one in value.items()}}
+    if isinstance(value, list):
+        return [_plain(one) for one in value]
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2**53:
+        return int(value)
+    return value
+
+
+def act(keys, dx, dy, left, right):
+    """Return the action of this frame, as plain values."""
+    mouse = _Mouse(int(dx), int(dy), bool(left), bool(right))
+    action = {controls}(frozenset(str(key) for key in keys), mouse)
+    # The server plays the run again from the recorded action. The round trip
+    # gives the environment here the same values that the server reads.
+    return _plain(_json.loads(_json.dumps(action, allow_nan=False)))
+'''
+
+
+def controls_for(controls: Callable[..., Any]) -> str:
+    """Return the controls part of a browser program."""
+    lines = _Lines()
+    name = _said(controls, lines)
+    return _CONTROLS.format(carried=_text(lines), controls=name)
+
+
 # The seating part of the program, for an environment with two or more agents.
 # It comes after the part that defines ``make_env`` and before the drawing part.
 _SEATED = '''
@@ -475,6 +520,7 @@ def drawing_for(
 __all__ = [
     "BrowserRefused",
     "carried",
+    "controls_for",
     "drawing_for",
     "factory_for",
     "seating_for",

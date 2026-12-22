@@ -35,9 +35,21 @@ def _reset(seed):
     return [float(x) for x in obs]
 
 
+_action = None
+
+
+def _act(keys, dx, dy, left, right):
+    # The controls function of the study makes the action of this frame. The
+    # action stays here, and its text goes to the page for the record.
+    global _action
+    _action = act(keys, dx, dy, left, right)
+    return _mug_json.dumps(_action)
+
+
 def _step(action):
     global _last_obs
-    obs, reward, terminated, truncated, _info = _env.step(int(action))
+    held = _action if action is None else int(action)
+    obs, reward, terminated, truncated, _info = _env.step(held)
     _last_obs = obs
     return [
         [float(x) for x in obs],
@@ -56,7 +68,7 @@ def _obs_hash():
 
 
 def _action_hash(action):
-    return _mug_state_hash_hex(int(action))
+    return _mug_state_hash_hex(_action if action is None else int(action))
 
 
 def _partner_obs():
@@ -68,6 +80,22 @@ def _partner_obs():
 def _partner_acts(action):
     partner_acts(int(action))
 `;
+/** Read the mouse for one frame, and start the count of the next frame. */
+export function readMouse(mouse) {
+    const read = [
+        mouse.dx,
+        mouse.dy,
+        mouse.left || mouse.clickedLeft,
+        mouse.right || mouse.clickedRight,
+    ];
+    mouse.dx = mouse.dy = 0;
+    mouse.clickedLeft = mouse.clickedRight = false;
+    return read;
+}
+/** A mouse that did nothing. */
+export function stillMouse() {
+    return { dx: 0, dy: 0, left: false, right: false, clickedLeft: false, clickedRight: false };
+}
 function actionFor(manifest, pressed, taps) {
     var _a, _b;
     if (manifest.input_mode === 'single_keystroke') {
@@ -203,6 +231,7 @@ async function loadPyodideRuntime() {
  * returns a ready runtime handle the step loop uses with no further wait.
  */
 export async function preloadBrowserGame(manifest, options = {}) {
+    var _a, _b;
     const onStatus = options.onStatus;
     onStatus === null || onStatus === void 0 ? void 0 : onStatus('loading the python runtime...');
     // One Python runtime for the page. A study with two different browser games
@@ -214,6 +243,16 @@ export async function preloadBrowserGame(manifest, options = {}) {
     for (const requirement of manifest.requires) {
         onStatus === null || onStatus === void 0 ? void 0 : onStatus('installing ' + requirement + '...');
         await micropip.install(requirement);
+    }
+    // A package file of the study. The address ends in the file name, because
+    // the installer reads the name and the version of the package from it.
+    for (const [name, file] of (_a = manifest.packages) !== null && _a !== void 0 ? _a : []) {
+        const address = (_b = options.addressOf) === null || _b === void 0 ? void 0 : _b.call(options, name);
+        if (!address) {
+            throw new Error('the study declared no package file named ' + file);
+        }
+        onStatus === null || onStatus === void 0 ? void 0 : onStatus('installing ' + file + '...');
+        await micropip.install(new URL(address + '/' + file, location.href).href);
     }
     await pyodide.runPythonAsync(manifest.source_bundle);
     // The state-hash hook the server ships, so the client hashes state the exact
@@ -235,6 +274,9 @@ export async function preloadBrowserGame(manifest, options = {}) {
             : null,
         reset: pyodide.globals.get('_reset'),
         step: pyodide.globals.get('_step'),
+        act: manifest.controls
+            ? pyodide.globals.get('_act')
+            : null,
         commands: pyodide.globals.get('_commands'),
         obsHash: pyodide.globals.get('_obs_hash'),
         actionHash: pyodide.globals.get('_action_hash'),
@@ -265,7 +307,7 @@ function screenFrame(due) {
  * is never blank on a download.
  */
 export async function playBrowserEpisode(runtime, manifest, options) {
-    var _a, _b;
+    var _a, _b, _c;
     const { renderer, pressed, hash, onStatus, onPart } = options;
     const taps = (_a = options.taps) !== null && _a !== void 0 ? _a : [];
     const toCommands = () => runtime.commands().toJs({ create_proxies: false });
@@ -283,6 +325,7 @@ export async function playBrowserEpisode(runtime, manifest, options) {
     // The action sequence the client reports, so the server re-executes the run
     // under the same inputs and verifies the state-hash chain it produced.
     const actions = [];
+    const mouse = (_b = options.mouse) !== null && _b !== void 0 ? _b : stillMouse();
     // What the partner did on the same frames. The server cannot score the
     // network, so it replays these when it runs the episode again.
     const partnerActions = [];
@@ -292,7 +335,7 @@ export async function playBrowserEpisode(runtime, manifest, options) {
     let solved = false;
     // The server sets the cadence, because the server is what has to hold the
     // parts; a client choosing its own could report once at the end.
-    const perPart = (_b = manifest.frames_per_part) !== null && _b !== void 0 ? _b : 0;
+    const perPart = (_c = manifest.frames_per_part) !== null && _c !== void 0 ? _c : 0;
     let reportedTo = 0;
     const report = async (final, boundary) => {
         if (!onPart)
@@ -316,7 +359,18 @@ export async function playBrowserEpisode(runtime, manifest, options) {
     await screenFrame(performance.now());
     let due = performance.now();
     while (frame < manifest.max_steps) {
-        const action = actionFor(manifest, pressed, taps);
+        // With a `controls` function, Python makes the action and keeps it; the
+        // page keeps its text for the record and steps with `null`.
+        let action = null;
+        let recorded;
+        if (runtime.act) {
+            const keys = [...pressed].map((key) => (key.length === 1 ? key.toLowerCase() : key));
+            recorded = JSON.parse(runtime.act(keys, ...readMouse(mouse)));
+        }
+        else {
+            action = actionFor(manifest, pressed, taps);
+            recorded = action;
+        }
         if (manifest.partner && runtime.partnerActs) {
             if (runtime.partner && runtime.partnerObservation) {
                 const seen = runtime.partnerObservation().toJs();
@@ -332,7 +386,7 @@ export async function playBrowserEpisode(runtime, manifest, options) {
         // The hash reads the post-step observation the driver holds, so it binds to
         // this frame; take it before the next step overwrites the driver state.
         transitions.push(transitionFor(manifest, runtime, frame, action));
-        actions.push(action);
+        actions.push(recorded);
         await drawFrame(frame, false);
         await report(false, undefined);
         if (terminated) {

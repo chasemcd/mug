@@ -28,6 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from mug.game.determinism import plain_action
 from mug.game.frames import without_picture
 from mug.game.types import GameTransition
 from mug.kernel import compute_digest
@@ -50,7 +51,7 @@ class TrajectoryFrame:
     """
 
     frame_number: int
-    actions: dict[str, int]
+    actions: dict[str, Any]
     observations: dict[str, Any] | None
     rewards: dict[str, float]
     terminated: bool
@@ -108,17 +109,17 @@ def read_trajectory(data: bytes) -> list[TrajectoryFrame]:
     return [TrajectoryFrame.from_row(row) for row in read_jsonl(data)]
 
 
-def actions_for(frames: Sequence[TrajectoryFrame], seat_key: str) -> list[int]:
+def actions_for(frames: Sequence[TrajectoryFrame], seat_key: str) -> list[Any]:
     """Return one seat's executed action per frame, in order.
 
     This is what a deterministic replay steps. A frame that recorded no action for
     the seat is a gap in the record, and raises rather than replay a made-up action.
     """
-    actions: list[int] = []
+    actions: list[Any] = []
     for frame in frames:
         if seat_key not in frame.actions:
             raise KeyError(f"frame {frame.frame_number} recorded no action for a seat")
-        actions.append(int(frame.actions[seat_key]))
+        actions.append(plain_action(frame.actions[seat_key]))
     return actions
 
 

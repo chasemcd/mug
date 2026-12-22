@@ -19,10 +19,12 @@
     "conformance": "node dist/conformance/run.js",
     "test:p2p": "node dist/conformance/p2p.js",
     "check": "tsc -p tsconfig.json --noEmit",
-    "check:web": "tsc -p tsconfig.web.json --noEmit"
+    "check:web": "tsc -p tsconfig.web.json --noEmit",
+    "vendor:three": "mkdir -p ../mug/webclient/vendor/three/addons/loaders ../mug/webclient/vendor/three/addons/utils && cp node_modules/three/LICENSE ../mug/webclient/vendor/three/ && cp node_modules/three/build/three.module.min.js node_modules/three/build/three.core.min.js ../mug/webclient/vendor/three/ && cp node_modules/three/examples/jsm/loaders/GLTFLoader.js ../mug/webclient/vendor/three/addons/loaders/ && cp node_modules/three/examples/jsm/utils/BufferGeometryUtils.js ../mug/webclient/vendor/three/addons/utils/"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
+    "three": "0.171.0",
     "typescript": "^5.6.0"
   }
 }

@@ -24,6 +24,7 @@ participant needs a ticket of their own.
 | --- | --- | --- | --- |
 | `mountain_car/native_demo` | One participant, one game, server execution | server | built in (Gymnasium) |
 | `mountain_car/browser_demo` | The same study, run in the participant's browser | browser (Pyodide) | built in (Gymnasium) |
+| `room3d/study` | A **3D** game: walk with the keys, aim and shoot with the **mouse** (`controls=`, `surface.box`, `surface.eyes`) | browser (Pyodide) | built in |
 | `tandem/study` | Two participants in one grid, no game server | browser peer-to-peer | built in |
 | `render_conformance/scene` | Every drawing primitive the renderer supports | server | none |
 | `slime_volleyball/human_heuristic` | A person against a policy this example wrote | server | `slime_volleyball` |
@@ -46,7 +47,7 @@ study is written once: a backend is a deployment decision, not a study one.
 
 ## The environment packages
 
-`mountain_car`, `tandem`, and `render_conformance` need nothing that is not
+`mountain_car`, `room3d`, `tandem`, and `render_conformance` need nothing that is not
 already installed. The others need a package this repository does not depend on:
 
 | Package | Used by | Install |

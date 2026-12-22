@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, cast
 
 from mug.kernel import Digest, compute_digest
 
@@ -52,6 +52,18 @@ def state_hash(value: Any) -> Digest:
     return Digest(algorithm="sha-256", hex=_state_hash_hex(value))
 
 
+def plain_action(value: Any) -> Any:
+    """Return one recorded action as the environment gets it.
+
+    An action from a key table is a whole number. An action from the ``controls``
+    function of a study is a list or a dictionary of plain values, and it stays
+    as it is.
+    """
+    if isinstance(value, list | dict):
+        return cast("Any", value)
+    return int(value)
+
+
 def state_hash_source() -> str:
     """Return the Python source of the hook the client runs in the browser."""
     return _HOOK_SOURCE
@@ -66,4 +78,4 @@ def state_hash_chain(frame_hexes: list[str]) -> Digest:
     return compute_digest(frame_hexes)
 
 
-__all__ = ["state_hash", "state_hash_chain", "state_hash_source"]
+__all__ = ["plain_action", "state_hash", "state_hash_chain", "state_hash_source"]

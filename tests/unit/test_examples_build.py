@@ -26,6 +26,7 @@ from mug.content import Study
 # added without a row here is an example nothing checks.
 STUDIES = [
     ("examples.mountain_car.study", "mountain_car_study"),
+    ("examples.room3d.study", "room_study"),
     ("examples.tandem.study", "tandem_study"),
     ("examples.render_conformance.scene", "conformance_study"),
     ("examples.slime_volleyball.human_heuristic", "slime_heuristic_study"),

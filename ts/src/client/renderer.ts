@@ -28,6 +28,8 @@
  * placeholder: an environment must not be able to silently render a missing sprite.
  */
 
+import { Scene3D, SolidCommand, isSolid } from './scene3d.js';
+
 /** A point in the command's own coordinate system. */
 export type Point = readonly [number, number];
 
@@ -88,6 +90,10 @@ export interface AssetTable {
 /** What the renderer needs from its environment, injected so a test can drive it. */
 export interface RendererOptions {
   assets?: AssetTable;
+  /** Where a declared file is served, by its name. A 3D model needs it. */
+  addressOf?: (name: string) => string | null;
+  /** Say that the picture cannot be drawn. */
+  onTrouble?: (text: string) => void;
   /** Milliseconds since some fixed origin. Defaults to `performance.now`. */
   now?: () => number;
   /** Ask for another animation frame. Defaults to `requestAnimationFrame`. */
@@ -148,6 +154,8 @@ class Canvas2DRenderer implements Renderer {
   private readonly places = new Map<string, { x: number; y: number }>();
   private ephemeral: readonly SurfaceCommand[] = [];
   private animating = false;
+  // The 3D picture behind this one. It is made when a 3D command first arrives.
+  private solid: Scene3D | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -206,7 +214,19 @@ class Canvas2DRenderer implements Renderer {
       this.places.clear();
     }
     const ephemeral: SurfaceCommand[] = [];
+    const solid = packet.commands.filter(isSolid) as unknown as SolidCommand[];
+    if (solid.length > 0 || this.solid !== null) {
+      this.solid ??= new Scene3D(
+        this.canvas,
+        this.options.addressOf ?? (() => null),
+        this.options.onTrouble ?? (() => undefined),
+      );
+      this.solid.draw(solid);
+    }
     for (const command of packet.commands) {
+      if (isSolid(command)) {
+        continue;
+      }
       // Every identified object is tracked, then kept or redrawn. Tweening used to
       // be tied to persistence, so a study that asked a redrawn sprite to move
       // smoothly was ignored and its object jumped a whole square per frame.
