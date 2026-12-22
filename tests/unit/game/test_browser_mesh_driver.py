@@ -294,6 +294,22 @@ def test_loss_on_every_packet_kind_keeps_parity() -> None:
     assert all(driver.disputed_frames() == [] for driver in drivers.values())
 
 
+def test_a_lost_state_hash_does_not_stop_the_agreed_frames() -> None:
+    """Nobody sends a lost hash again, and the server gets only agreed frames."""
+    handles, _ = _two()
+    drivers = build_drivers(handles)
+    first, second = (drivers[handle] for handle in handles)
+    for _ in range(30):
+        for sender, other in ((first, second), (second, first)):
+            name = handles[0] if sender is first else handles[1]
+            for text in sender.tick(1):
+                if json.loads(text).get("frame_number") != 5:
+                    other.receive(name, text)
+    for driver in (first, second):
+        engine = driver._engine  # pyright: ignore[reportPrivateUsage]
+        assert engine.verified_frames() > 20
+
+
 def test_a_hidden_tab_forces_a_deep_rollback_and_still_agrees() -> None:
     """A peer that goes silent and floods its backlog forces a deep replay."""
     handles, scripts = _two()

@@ -13,8 +13,9 @@ frozen membership it holds itself. So a participant never names an identity.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timezone
 from typing import Any, cast
 
@@ -86,6 +87,11 @@ class P2PEpisodeWrite:
     reference_visit_id: str
     reference_principal: PrincipalRef
     payload_json: str
+    # The agent that each person played, and the study step, when the study named
+    # them. The actions and the rewards of each frame are then recorded too.
+    agent_by_handle: Mapping[str, str] = field(default_factory=dict[str, str])
+    activity_key: str | None = None
+    seed: int | None = None
 
 
 async def record_p2p_episode(
@@ -98,7 +104,10 @@ async def record_p2p_episode(
     match that trajectory before the room accepted it, so the single record
     stands for the whole mesh. The returned value is the episode's stream.
     """
-    summary = mesh_episode_summary(
+    # A long match has many frames, and other people play on this server while they
+    # are read.
+    summary = await asyncio.to_thread(
+        mesh_episode_summary,
         write.payload_json,
         binding=MeshCaptureBinding(
             interaction_id=write.interaction_id,
@@ -109,6 +118,7 @@ async def record_p2p_episode(
             reference_handle=write.reference_handle,
             mesh_membership_digest=write.mesh_membership_digest,
             membership_generation=write.membership_generation,
+            agent_by_handle=write.agent_by_handle,
             recorded_at=_now(gateway),
         ),
     )
@@ -123,7 +133,16 @@ async def record_p2p_episode(
         data_handling=_RESEARCH,
     )
     await capture_episode(
-        summary, visit_id=write.reference_visit_id, context=context, store=store
+        summary,
+        visit_id=write.reference_visit_id,
+        context=context,
+        store=store,
+        artifacts=cast("ArtifactStore", store),
+        new_artifact_id=lambda: gateway.new_id("artifact"),
+        new_upload_id=lambda: gateway.new_id("upload"),
+        now=lambda: _now(gateway),
+        activity_key=write.activity_key,
+        seed=write.seed,
     )
     return context.stream_id
 

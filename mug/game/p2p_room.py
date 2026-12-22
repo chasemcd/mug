@@ -289,6 +289,10 @@ class P2PRoom:
         """Return the accepted capture payload for the imperative shell to persist."""
         return self._capture.payload()
 
+    def capture_parts(self) -> tuple[str, ...]:
+        """Return the parts of the match that arrived until now, in order."""
+        return self._capture.parts()
+
     def set_capture_receipt(
         self, fence: CapturePersistenceFence, receipt: str
     ) -> RoomEffect | None:

@@ -17,7 +17,7 @@ import { renderMarkdown } from './markdown.js';
 import { createRenderer } from './renderer.js';
 import { ParticipantSession, } from './session.js';
 import { idempotencyKey } from './wire.js';
-import { stillMouse, playBrowserEpisode, preloadBrowserGame, } from './browserGame.js';
+import { stillMouse, playBrowserEpisode, preloadBrowserGame, screenFrame, } from './browserGame.js';
 import { clearKeepingHead, paneBody, renderChat, renderWorkspace, renderPanes, renderComparison, renderComplete, renderInterval, renderContent, renderForm, } from './ui.js';
 /**
  * How large a picture is when the study says nothing: what every game was drawn
@@ -888,6 +888,7 @@ export class ParticipantClient {
         }
         this.meshPreload = preloadMeshRuntime(manifest, {
             onStatus: (text) => this.report(text, true),
+            addressOf: (name) => this.assets.url(name),
         });
         this.meshPreload.catch(() => this.report('failed to load the peer runtime', false));
     }
@@ -899,6 +900,10 @@ export class ParticipantClient {
         const manifest = delivery.manifest;
         if (manifest && manifest.mode === 'peer') {
             this.startMeshPreload(manifest);
+            this.tapped = manifest.input_mode === 'single_keystroke' ? manifest : null;
+            if (manifest.controls && this.fitting) {
+                this.takeMouse(this.fitting.canvas);
+            }
         }
         this.report('waiting for another player...', true);
         await this.countdown(delivery.countdown);
@@ -907,9 +912,12 @@ export class ParticipantClient {
         return createMeshExecutor({
             prepare: () => this.meshSession(),
             pressed: this.pressed,
+            taps: this.taps,
+            mouse: this.mouse,
             hash: this.config.env.hash,
-            now: () => Date.now(),
+            now: () => performance.now(),
             sleep,
+            untilFrame: screenFrame,
             renderer: () => this.renderer,
             onStatus: (text) => this.report(text, true),
             onError: (message) => this.report('peer game failed: ' + message, false),

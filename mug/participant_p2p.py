@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -19,6 +20,7 @@ from datetime import timezone
 from typing import Any, Literal, cast
 
 from mug.client.ice import IceCredentialResponse, IceGrantError, IceGrantRegistry
+from mug.game.browser_mesh import joined_capture
 from mug.game.p2p_pool import (
     FormedRoom,
     P2PRoomPool,
@@ -28,7 +30,6 @@ from mug.game.p2p_pool import (
 )
 from mug.game.p2p_room import P2PRoom, P2PRoomError
 from mug.game.p2p_room_types import (
-    CapturePersistenceFence,
     MeshAbort,
     MeshFinish,
     MeshStart,
@@ -53,6 +54,7 @@ from mug.nodes import (
     end_as_json,
     end_of_json,
 )
+from mug.observability import log_line
 from mug.participant_p2p_capture import (
     P2PCaptureWrite,
     P2PEpisodeWrite,
@@ -109,6 +111,8 @@ class _LiveRoom:
     room: P2PRoom
     assignments: dict[str, RoomAssignment]
     episode_id: str
+    # Who the capture is recorded for, also after this person left.
+    owner: P2PConnection
     timeout_task: asyncio.Task[None] | None = None
 
 
@@ -170,6 +174,10 @@ class P2PCoordinator:
             node.link.on(P2P_EFFECT, self._on_effect)
             node.link.on(P2P_END, self._on_end)
             node.link.on(P2P_ICE, self._on_ice)
+
+    def new_enrollment_id(self) -> str:
+        """Return an enrollment for a person of an open study."""
+        return self._gateway.new_id("enrollment")
 
     async def connect(
         self, identity: P2PConnectionIdentity, send: P2PSend
@@ -649,7 +657,11 @@ class P2PCoordinator:
         payload_json: str,
         payload_digest: Digest,
     ) -> None:
-        """Validate, persist, and receipt the designated owner's capture once."""
+        """Validate the designated owner's capture, and persist and receipt it once.
+
+        A long match arrives in parts. A part that is not the last one is kept in
+        the room. The last one makes the record of the whole match.
+        """
         if await self._relay(
             connection,
             "capture",
@@ -674,15 +686,13 @@ class P2PCoordinator:
                 payload_digest=payload_digest,
             )
             room = live.room
-            episode_id = live.episode_id
         if isinstance(result, MeshAbort):
             await self._dispatch(result)
             return
         if result is None:
             return
         try:
-            receipt = await self._persist_capture(room, result, payload_json)
-            await self._record_episode(room, episode_id, payload_json)
+            receipt = await self._record(live, payload_json)
         except Exception:
             await self.abort(room_handle, "server_unavailable", "repool")
             return
@@ -816,6 +826,11 @@ class P2PCoordinator:
             room=room,
             assignments=assignments,
             episode_id=self._gateway.new_id("episode"),
+            owner=next(
+                self._connections[member.connection_id]
+                for member in room.members()
+                if member.peer_handle == room.capture_owner_handle
+            ),
         )
         self._rooms[room.room_handle] = live
         for placement in formed.placements:
@@ -869,12 +884,38 @@ class P2PCoordinator:
                 await self._dispatch(effect)
                 return
 
-    async def _persist_capture(
-        self,
-        room: P2PRoom,
-        fence: CapturePersistenceFence,
-        payload_json: str,
-    ) -> str:
+    async def _record(self, live: _LiveRoom, only: str | None = None) -> str:
+        """Record the match from the parts that the room holds. Return the receipt.
+
+        ``only`` is the payload of a match that came in one part: it is kept digit
+        for digit.
+        """
+        # shortcut: the parts of a running match are in the memory of this process,
+        # so a server that stops loses that match; stage each part when a study
+        # cannot lose one.
+        room = live.room
+        parts = room.capture_parts()
+        whole = (
+            only
+            if only is not None and len(parts) == 1
+            else await asyncio.to_thread(joined_capture, parts)
+        )
+        receipt = await self._persist_capture(room, whole)
+        await self._record_episode(live, whole)
+        return receipt
+
+    async def _keep_what_was_played(self, live: _LiveRoom) -> None:
+        """Record the frames of a match that stopped before its end."""
+        try:
+            await self._record(live)
+        except Exception as error:
+            log_line(
+                "p2p.partial_match_not_recorded",
+                episode_id=live.episode_id,
+                error=str(error),
+            )
+
+    async def _persist_capture(self, room: P2PRoom, payload_json: str) -> str:
         return await persist_p2p_capture(
             self._gateway,
             self._store,
@@ -882,14 +923,15 @@ class P2PCoordinator:
                 room_handle=room.room_handle,
                 interaction_id=room.interaction_id,
                 negotiation_generation=room.negotiation_generation,
-                payload_digest=fence.payload_digest,
+                payload_digest=Digest(
+                    algorithm="sha-256",
+                    hex=hashlib.sha256(payload_json.encode("utf-8")).hexdigest(),
+                ),
                 payload_json=payload_json,
             ),
         )
 
-    async def _record_episode(
-        self, room: P2PRoom, episode_id: str, payload_json: str
-    ) -> None:
+    async def _record_episode(self, live: _LiveRoom, payload_json: str) -> None:
         """Record the agreed trajectory as one peer-authority episode.
 
         Only a mount that ships a browser mesh game can read the payload, because
@@ -900,20 +942,18 @@ class P2PCoordinator:
         spec = self.config.game
         if spec is None:
             return
+        room = live.room
         owner = next(
             member
             for member in room.members()
             if member.peer_handle == room.capture_owner_handle
         )
-        connection = self._connections.get(owner.connection_id)
-        if connection is None:
-            raise P2PEdgeError("auth.unauthenticated", "the capture owner has gone")
         await record_p2p_episode(
             self._gateway,
             self._store,
             P2PEpisodeWrite(
                 interaction_id=room.interaction_id,
-                episode_id=episode_id,
+                episode_id=live.episode_id,
                 channel_key=spec.channel_key,
                 membership_generation=room.negotiation_generation,
                 mesh_membership_digest=compute_digest(
@@ -927,8 +967,11 @@ class P2PCoordinator:
                 },
                 reference_handle=owner.peer_handle,
                 reference_visit_id=owner.visit_id,
-                reference_principal=connection.identity.principal,
+                reference_principal=live.owner.identity.principal,
                 payload_json=payload_json,
+                agent_by_handle=spec.agent_of(room.peer_handles),
+                activity_key=self.config.activity_key,
+                seed=room.seed if spec.agents else None,
             ),
         )
 
@@ -992,6 +1035,10 @@ class P2PCoordinator:
                     capture_receipt=effect.capture_receipt,
                 )
             )
+            # Two peers with two different matches have no match to record.
+            left = isinstance(effect, MeshAbort) and effect.reason != "capture_conflict"
+            if left and self.config.game is not None and live.room.capture_parts():
+                self._spawn(self._keep_what_was_played(live))
             assignments = list(live.assignments.items())
             for connection_id, _ in assignments:
                 self._room_of_connection.pop(connection_id, None)

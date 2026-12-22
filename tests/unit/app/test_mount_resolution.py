@@ -20,7 +20,7 @@ chat=...)`` is accepted: the chat arm wins and the game is dropped in silence.
 from __future__ import annotations
 
 import functools
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -29,7 +29,13 @@ from mug.content import Game, Page, Study
 from mug.content.players import Bot, Human, Model
 from mug.content.study import GameActivity
 from mug.game.environments import Derived
-from mug.mounts import MountRefused, describe, mount_kind, mounts_for
+from mug.mounts import (
+    MountRefused,
+    describe,
+    mount_kind,
+    mounts_for,
+    peer_game_for,
+)
 
 gymnasium = pytest.importorskip("gymnasium", reason="the game extra is not installed")
 
@@ -254,6 +260,27 @@ def test_two_people_in_a_browser_resolve_to_a_mesh() -> None:
     assert mount_kind(plays) == "mesh_game"
 
 
+@pytest.mark.parametrize(
+    ("restores", "south", "reason"),
+    [
+        (True, Bot(cast("Any", None)), "must then be a Human"),
+        (False, Human(), "no get_state"),
+    ],
+)
+def test_a_game_that_browsers_cannot_share_is_refused(
+    restores: bool, south: Any, reason: str
+) -> None:
+    plays = _plays(
+        runs="browser",
+        agents=("north", "south"),
+        api="pettingzoo-parallel",
+        seats={"north": Human(), "south": south},
+        restores=restores,
+    )
+    with pytest.raises(MountRefused, match=reason):
+        peer_game_for(plays)
+
+
 def test_one_person_in_a_browser_is_the_single_browser_run() -> None:
     """Today's ``browser_game``, from the same two facts."""
     plays = _plays(runs="browser", agents=("agent",), seats={"agent": Human()})
@@ -278,6 +305,7 @@ def _plays(
     seats: Any,
     runs: Any = "server",
     api: str = "gymnasium",
+    restores: bool = False,
 ) -> GameActivity:
     """Build one resolved activity from the facts the resolution actually reads.
 
@@ -298,6 +326,7 @@ def _plays(
             keys={"w": 1},
             fps=10,
             max_steps=40,
+            restores=restores,
             draws=False,
         ),
         runs=runs,

@@ -28,8 +28,9 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from types import ModuleType
 from typing import Any, cast
 
@@ -40,13 +41,14 @@ from mug.game.environments import with_dependencies_pinned
 from mug.game.keys import Bindings, chords, single_keys
 from mug.game.p2p_capture import VerifiedCapture
 from mug.game.runtime import EpisodeSummary
+from mug.game.trajectory import TrajectoryFrame
 from mug.game.types import (
     EpisodeBoundary,
     GameTransition,
     P2PEpisodeBarrier,
     P2PPeerEndFrame,
 )
-from mug.kernel import Digest, UtcInstant
+from mug.kernel import Digest, UtcInstant, compute_digest
 
 # The maximum frames a submitted trajectory may carry. It bounds the work the
 # verifier does before it can refuse a payload.
@@ -209,6 +211,14 @@ class BrowserMeshSpec:
     snapshot_interval: int = 5
     redundancy: int = 10
     countdown_seconds: int = 3
+    # The bundle has ``act``: it makes the action from the keys and the mouse.
+    controls: bool = False
+    # The package files of the study: the name of the asset, and the path.
+    packages: tuple[tuple[str, str], ...] = ()
+    # The agent of each person. The people take them in the order of their handles.
+    agents: tuple[str, ...] = ()
+    # How long a press lasts, as in ``BrowserGameSpec``.
+    input_mode: str = "pressed_keys"
     hooks: tuple[str, ...] = ("snapshot-restore", "state-hash")
     server_notes: str | None = field(default=None)
 
@@ -221,6 +231,16 @@ class BrowserMeshSpec:
             raise ValueError("the snapshot interval must be at least one frame")
         if not 1 <= self.redundancy <= 32:
             raise ValueError("input redundancy must be from 1 to 32 frames")
+
+    def agent_of(self, handles: Sequence[str]) -> dict[str, str]:
+        """Return the agent that each person plays, or nothing when none is named.
+
+        The browser makes the same choice from the same handles
+        (``mug.game.browser_program``).
+        """
+        if not self.agents:
+            return {}
+        return dict(zip(sorted(handles), self.agents, strict=True))
 
 
 # How long a room allows for its browsers to be ready before the first frame.
@@ -238,8 +258,8 @@ CAPTURE_BUFFER_SECONDS = 20.0
 def capture_timeout_for(spec: BrowserMeshSpec) -> float:
     """Return how long one room of this game may take, from the start barrier.
 
-    The deadline belongs to the game, not to a fixed number. It is how long the
-    episode itself lasts, plus the countdown the participants read before it,
+    The deadline belongs to the game, not to a fixed number. It is two times how
+    long the episode itself lasts, plus the countdown the participants read before it,
     plus what the room allows around both. A flat value is either too short for a
     long round -- and a round it cannot cover records nothing at all, because the
     room aborts and discards the run -- or needlessly long for a short one.
@@ -251,7 +271,8 @@ def capture_timeout_for(spec: BrowserMeshSpec) -> float:
     return (
         RUNTIME_ALLOWANCE_SECONDS
         + spec.countdown_seconds
-        + episode_seconds(spec)
+        # Two times, because the peers wait for a computer that is too slow.
+        + 2 * episode_seconds(spec)
         + CAPTURE_BUFFER_SECONDS
     )
 
@@ -274,9 +295,12 @@ def browser_mesh_manifest(spec: BrowserMeshSpec) -> dict[str, Any]:
         "channel_key": spec.channel_key,
         "source_bundle": spec.source_bundle,
         "requires": list(with_dependencies_pinned(spec.requires)),
+        "controls": spec.controls,
+        "packages": [[name, PurePath(path).name] for name, path in spec.packages],
         "action_bindings": single_keys(spec.action_bindings),
         "action_chords": chords(spec.action_bindings),
         "default_action": spec.default_action,
+        "input_mode": spec.input_mode,
         "fps": spec.fps,
         "countdown_seconds": spec.countdown_seconds,
         "hooks": list(spec.hooks),
@@ -284,6 +308,10 @@ def browser_mesh_manifest(spec: BrowserMeshSpec) -> dict[str, Any]:
         "input_delay": spec.input_delay,
         "snapshot_interval": spec.snapshot_interval,
         "redundancy": spec.redundancy,
+        # A quarter of a second, and never less than eight frames.
+        "max_prediction": max(8, spec.fps // 4),
+        # Five seconds of the match in each part.
+        "frames_per_part": 5 * spec.fps or spec.max_steps,
         "prelude_source": mesh_prelude_source(),
         "runtime_modules": [dict(module) for module in mesh_runtime_modules()],
     }
@@ -319,6 +347,8 @@ def mesh_run_config(
         "default_action": manifest["default_action"],
         "max_steps": manifest["max_steps"],
         "redundancy": manifest["redundancy"],
+        "max_prediction": manifest["max_prediction"],
+        "frames_per_part": manifest["frames_per_part"],
     }
 
 
@@ -327,19 +357,25 @@ class MeshCaptureError(ValueError):
 
 
 def _frames_of(payload: object) -> list[dict[str, Any]]:
-    """Read the frame list from a submitted payload, or refuse it."""
+    """Read the frame list from a submitted payload, or refuse it.
+
+    The frames of a part start at its ``first_frame``.
+    """
     if not isinstance(payload, dict):
         raise MeshCaptureError("the capture payload is not an object")
     data = cast("dict[str, Any]", payload)
     if data.get("schema") != CAPTURE_SCHEMA or data.get("version") != CAPTURE_VERSION:
         raise MeshCaptureError("the capture payload names another contract")
+    first = data.get("first_frame", 0)
+    if isinstance(first, bool) or not isinstance(first, int) or first < 0:
+        raise MeshCaptureError("the capture payload names no first frame")
     raw = data.get("frames")
     if not isinstance(raw, list):
         raise MeshCaptureError("the capture payload names no frames")
     frames = cast("list[Any]", raw)
     if len(frames) > MAX_CAPTURE_FRAMES:
         raise MeshCaptureError("the capture payload holds too many frames")
-    for index, frame in enumerate(frames):
+    for index, frame in enumerate(frames, start=first):
         if not isinstance(frame, dict):
             raise MeshCaptureError("a capture frame is not an object")
         entry = cast("dict[str, Any]", frame)
@@ -389,11 +425,14 @@ class MeshCaptureBinding:
     mesh_membership_digest: Digest
     membership_generation: int
     recorded_at: UtcInstant
+    # The agent that each person played, when the study named the agents. The
+    # values of the run are then recorded under these names.
+    agent_by_handle: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def _actions_by_actor(
     frame: dict[str, Any], binding: MeshCaptureBinding
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Map one frame's per-handle actions onto the server's own actor ids."""
     raw = frame["actions"]
     if not isinstance(raw, dict):
@@ -401,12 +440,33 @@ def _actions_by_actor(
     actions = cast("dict[str, Any]", raw)
     if set(actions) != set(binding.actor_by_handle):
         raise MeshCaptureError("a capture frame names another peer set")
-    resolved: dict[str, int] = {}
+    names = binding.agent_by_handle or binding.actor_by_handle
+    resolved: dict[str, Any] = {}
     for handle, action in actions.items():
-        if isinstance(action, bool) or not isinstance(action, int):
-            raise MeshCaptureError("a capture action must be an integer")
-        resolved[binding.actor_by_handle[handle]] = action
+        try:
+            resolved[names[handle]] = wire.read_action(action)
+        except ValueError as error:
+            raise MeshCaptureError(str(error)) from error
     return dict(sorted(resolved.items()))
+
+
+def _recorded_frame(
+    frame: dict[str, Any], binding: MeshCaptureBinding
+) -> TrajectoryFrame:
+    """Return the values of one frame under the names of the agents."""
+    rewards = cast("dict[str, float]", frame["rewards"])
+    return TrajectoryFrame(
+        frame_number=frame["frame_number"],
+        actions=_actions_by_actor(frame, binding),
+        observations=None,
+        rewards={
+            agent: float(rewards.get(handle, 0.0))
+            for handle, agent in binding.agent_by_handle.items()
+        },
+        terminated=bool(frame["terminated"]),
+        truncated=bool(frame["truncated"]),
+        info=frame["info"] or {},
+    )
 
 
 def mesh_episode_summary(
@@ -431,7 +491,11 @@ def mesh_episode_summary(
             channel_key=binding.channel_key,
             episode_id=binding.episode_id,
             frame_number=frame["frame_number"],
-            action_digest=state_hash(_actions_by_actor(frame, binding)),
+            action_digest=(
+                compute_digest(_actions_by_actor(frame, binding))
+                if binding.agent_by_handle
+                else state_hash(_actions_by_actor(frame, binding))
+            ),
             state_digest=Digest(algorithm="sha-256", hex=frame["state_hash"]),
             authority="peer",
             applied_decisions=[],
@@ -450,6 +514,11 @@ def mesh_episode_summary(
         transitions=transitions,
         boundary=boundary,
         solved=boundary.kind == "terminal",
+        trajectory=(
+            [_recorded_frame(frame, binding) for frame in frames]
+            if binding.agent_by_handle
+            else []
+        ),
     )
 
 
@@ -520,9 +589,34 @@ def verify_mesh_capture(payload_json: str) -> VerifiedCapture:
     except ValueError as error:
         raise MeshCaptureError("the capture payload is not valid json") from error
     frames = _frames_of(payload)
+    hashes = tuple(state_hash(frame).hex for frame in frames)
     return VerifiedCapture(
-        trajectory_digest=trajectory_digest(frames), frame_count=len(frames)
+        trajectory_digest=state_hash_chain(list(hashes)),
+        frame_count=len(frames),
+        first_frame=payload.get("first_frame", 0),
+        frame_hashes=hashes,
+        final="boundary" in payload,
     )
+
+
+def joined_capture(parts: Sequence[str]) -> str:
+    """Return the capture that the parts of one match make together, as text.
+
+    A match that somebody left has no boundary in its last part. It ends after the
+    last frame that every peer agreed on, and the boundary says so.
+    """
+    loaded = [json.loads(part) for part in parts]
+    whole = {key: loaded[-1][key] for key in loaded[-1] if key != "first_frame"}
+    whole["frames"] = [frame for part in loaded for frame in part["frames"]]
+    if "boundary" not in whole:
+        frames = whole["frames"]
+        whole["boundary"] = {
+            "kind": "terminal" if frames[-1]["terminated"] else "reset",
+            "end_frame_exclusive": len(frames),
+            "state_hash": frames[-1]["state_hash"],
+            "peer_end_frames": dict.fromkeys(whole["frozen_peer_handles"], len(frames)),
+        }
+    return json.dumps(whole, separators=(",", ":"), sort_keys=True)
 
 
 __all__ = [
@@ -535,6 +629,7 @@ __all__ = [
     "browser_mesh_manifest",
     "capture_timeout_for",
     "episode_seconds",
+    "joined_capture",
     "mesh_episode_summary",
     "mesh_prelude_source",
     "mesh_run_config",

@@ -27,11 +27,11 @@ def test_the_ball_bounces_and_is_never_in_a_block() -> None:
         env.reset(seed=0)
         env.score = score
         env.start_ball()
-        places = []
+        places: list[list[float]] = []
         for _ in range(env.max_steps):
             env.step(STILL)
-            assert not _in_a_block(*env.ball, BALL, BALL)
-            places.append(tuple(env.ball))
+            assert not _in_a_block(env.ball[0], env.ball[1], env.ball[2], BALL, BALL)
+            places.append(list(env.ball))
         for side in range(3):
             assert max(p[side] for p in places) - min(p[side] for p in places) > 1
 

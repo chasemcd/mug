@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
+from mug.game.determinism import state_hash_chain
 from mug.kernel import Digest
 
-CaptureStatus = Literal["accepted", "duplicate", "pending", "ready", "conflict"]
+CaptureStatus = Literal["accepted", "part", "duplicate", "pending", "ready", "conflict"]
 
 
 class P2PCaptureError(RuntimeError):
@@ -28,6 +29,8 @@ class CaptureLimits:
 
     max_payload_bytes: int
     max_frame_count: int
+    # All parts of one match together.
+    max_total_bytes: int = 128 * 1_048_576
 
 
 @dataclass(frozen=True)
@@ -41,10 +44,18 @@ class CaptureOutcome:
 
 @dataclass(frozen=True)
 class VerifiedCapture:
-    """The trajectory identity derived from a validated capture payload."""
+    """The trajectory identity derived from a validated capture payload.
+
+    A long match arrives in parts while it is played. ``final`` is False for a part
+    that more parts follow, and ``frame_hashes`` then lets the last part name the
+    whole match.
+    """
 
     trajectory_digest: Digest
     frame_count: int
+    first_frame: int = 0
+    frame_hashes: tuple[str, ...] = ()
+    final: bool = True
 
 
 # The study supplies the verifier, so the return value is checked at runtime.
@@ -85,6 +96,9 @@ class CaptureReconciler:
         self._verify_payload = verify_payload
         self._claims: dict[str, _Claim] = {}
         self._submission: _Submission | None = None
+        self._parts: list[str] = []
+        self._part_bytes = 0
+        self._part_hashes: list[str] = []
         self._receipt: str | None = None
         self._finished = False
 
@@ -117,7 +131,11 @@ class CaptureReconciler:
         payload_json: str,
         payload_digest: Digest,
     ) -> CaptureStatus:
-        """Validate and accept the designated owner's bounded payload once."""
+        """Validate and accept the designated owner's bounded payload once.
+
+        A part that is not the last one is kept (``parts``), and its claim names its
+        own frames. The claim of the last one names the whole match.
+        """
         self._require_peer(peer_handle)
         if peer_handle != self._owner:
             raise P2PCaptureError("auth.forbidden", "only the capture owner may submit")
@@ -154,6 +172,8 @@ class CaptureReconciler:
             raise P2PCaptureError(
                 "schema.validation_failed", "the capture verifier returned no claim"
             )
+        if self._submission is None:
+            verified = self._continued(verified, len(payload_json))
         if (
             verified.trajectory_digest != trajectory_digest
             or verified.frame_count != frame_count
@@ -162,6 +182,11 @@ class CaptureReconciler:
                 "artifact.integrity_failed",
                 "the capture payload does not match its trajectory claim",
             )
+        if not verified.final:
+            if self._submission is not None:
+                return "conflict"
+            self._keep_part(payload_json, verified)
+            return "part"
         submission = _Submission(
             _Claim(trajectory_digest, frame_count), payload_json, payload_digest
         )
@@ -170,7 +195,37 @@ class CaptureReconciler:
         if self._claims and submission.claim not in self._claims.values():
             return "conflict"
         self._submission = submission
+        self._keep_part(payload_json, verified)
         return "accepted"
+
+    def _continued(self, verified: VerifiedCapture, size: int) -> VerifiedCapture:
+        """Check that a payload goes on where the last part stopped, and give the
+        last part the identity of the whole match."""
+        if verified.first_frame != len(self._part_hashes):
+            raise P2PCaptureError(
+                "schema.validation_failed", "the capture part is not the next one"
+            )
+        if self._part_bytes + size > self._limits.max_total_bytes:
+            raise P2PCaptureError(
+                "runtime.backpressure", "the parts of the capture are too large"
+            )
+        if not verified.final or not self._part_hashes:
+            return verified
+        hashes = [*self._part_hashes, *verified.frame_hashes]
+        return replace(
+            verified,
+            trajectory_digest=state_hash_chain(hashes),
+            frame_count=len(hashes),
+        )
+
+    def _keep_part(self, payload_json: str, verified: VerifiedCapture) -> None:
+        self._parts.append(payload_json)
+        self._part_bytes += len(payload_json)
+        self._part_hashes.extend(verified.frame_hashes)
+
+    def parts(self) -> tuple[str, ...]:
+        """Return every payload that was accepted, in the order of the frames."""
+        return tuple(self._parts)
 
     def payload(self) -> str | None:
         """Return the accepted payload for the imperative shell to persist."""

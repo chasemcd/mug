@@ -38,6 +38,7 @@ participant needs a ticket of their own.
 | `cogrid/overcooked_llm_selfplay` | Two language-model chefs play and talk; you watch. Not a study: nobody is enrolled | server | `cogrid` (needs an Ollama runner) |
 | `preference_chat/ollama` | Two candidate replies judged inside a live conversation, on a model on your own machine | chat | none (needs a local Ollama runner) |
 | `preference_chat/anthropic` | The same study on a hosted Anthropic model | chat | none (needs `ANTHROPIC_API_KEY`) |
+| `arena/study` | A **team shooter** in a 3D town: C rules in WebAssembly, for one person or for two (`duel`, with rollback), scripted players, animated models, and original art made by code. The rules and the map are not public: build them first (see its README) | browser (Pyodide) | `examples/arena/build.sh` |
 | `footsies/study` | A fighting game whose rules are C code, compiled to WebAssembly and run in the participant's browser, drawn with animated sprites. The opponent is a place-holder | browser (Pyodide) | `footsies-gym` (needs a release with browser support: see its README) |
 
 Two pairs of examples are deliberately the same study twice. The `mountain_car`

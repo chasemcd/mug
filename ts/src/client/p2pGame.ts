@@ -19,6 +19,7 @@
  */
 
 import { Chord, resolveAction } from "./bindings.js";
+import { installPackages, MouseState, readMouse, stillMouse } from './browserGame.js';
 import { computeDigest, Digest, HashBytes } from '../kernel/index.js';
 import { P2PMeshHandoff } from './p2pEdge.js';
 import { MeshDataChannel } from './p2pRtc.js';
@@ -43,7 +44,7 @@ def _mug_mesh_boot(config_json):
     from mug.game.browser_mesh_driver import boot_mesh_driver
 
     _mug_driver = boot_mesh_driver(
-        config_json, make_replica, globals().get("draw")
+        config_json, make_replica, globals().get("draw"), globals().get("act")
     )
 
 
@@ -51,8 +52,32 @@ def _mug_mesh_receive(remote, text):
     _mug_driver.receive(remote, text)
 
 
-def _mug_mesh_tick(action):
-    return _mug_driver.tick(int(action))
+def _mug_mesh_tick(action, guess=None):
+    return _mug_driver.tick(int(action), guess)
+
+
+def _mug_mesh_play(keys, dx, dy, left, right):
+    # The controls function of the study makes the action. The same keys with a
+    # still mouse are what the others play until the next input arrives.
+    return _mug_driver.tick(
+        act(keys, dx, dy, left, right), act(keys, 0, 0, left, right)
+    )
+
+
+def _mug_mesh_waits():
+    return _mug_driver.waits()
+
+
+def _mug_mesh_ended():
+    return _mug_driver.ended()
+
+
+def _mug_mesh_part(final):
+    first = _mug_driver.reported()
+    text = _mug_driver.next_part(final=bool(final))
+    if text is None:
+        return None
+    return [text, _mug_driver.frame_hashes()[first : _mug_driver.reported()]]
 
 
 def _mug_mesh_ready_mark():
@@ -83,10 +108,6 @@ def _mug_mesh_frames():
     return _mug_driver.frame_count()
 
 
-def _mug_mesh_payload():
-    return _mug_driver.capture_payload_json()
-
-
 def _mug_mesh_commands():
     return _mug_driver.commands()
 
@@ -107,7 +128,13 @@ export interface MeshManifest {
   channel_key: string;
   source_bundle: string;
   requires: string[];
+  /** The study has a `controls` function: it makes the action from keys and mouse. */
+  controls?: boolean;
+  /** The package files to install: the name of the asset, and of the file. */
+  packages?: [string, string][];
   action_bindings: { [key: string]: number };
+  /** `single_keystroke`: one press is one action, however long the key is held. */
+  input_mode?: string;
   /** Chords: sequences of keys held together, each with the action it means. */
   action_chords?: readonly Chord[];
   default_action: number;
@@ -118,9 +145,14 @@ export interface MeshManifest {
   input_delay: number;
   snapshot_interval: number;
   redundancy: number;
+  max_prediction: number;
+  frames_per_part: number;
   prelude_source: string;
   runtime_modules: MeshRuntimeModule[];
 }
+
+/** One part of a match: its text, and the digest of each of its frames. */
+export type MeshPart = [text: string, hashes: string[]];
 
 /** The booted mesh driver, as this file drives it. */
 export interface MeshDriver {
@@ -129,14 +161,28 @@ export interface MeshDriver {
   readyMark(): string;
   /** Whether every other peer has been heard since the boot. */
   peersStarted(): boolean;
-  tick(action: number): string[];
+  /** Whether this peer must wait now, and send `linger` in place of a frame. */
+  waits(): boolean;
+  /**
+   * Play a frame. `guess` is what the others play until the next input arrives,
+   * when that is not `action` again.
+   */
+  tick(action: number, guess?: number): string[];
+  /** Play a frame of a game with a `controls` function. */
+  play(keys: string[], dx: number, dy: number, left: boolean, right: boolean): string[];
+  /** Whether this peer played its last frame. */
+  ended(): boolean;
   /** The tail to keep repeating after this peer's own barrier has closed. */
   linger(): string[];
   readyToFinalize(): boolean;
   finalize(): void;
   frameHashes(): string[];
   frameCount(): number;
-  capturePayloadJson(): string;
+  /**
+   * The next part of the match for the server, or null when there is none yet.
+   * With `final` it is the rest of the match, in one part or more.
+   */
+  nextPart(final: boolean): MeshPart | null;
   commands(): SurfaceCommand[] | null;
   rollbackCount(): number;
 }
@@ -172,9 +218,15 @@ export interface MeshExecutorConfig {
    */
   prepare: () => Promise<MeshSession>;
   pressed: Set<string>;
+  /** The actions of the presses not yet played (`single_keystroke`). */
+  taps?: number[] | undefined;
+  /** The mouse, for a game with a `controls` function. */
+  mouse?: MouseState | undefined;
   hash: HashBytes;
   now: () => number;
   sleep: (delayMillis: number) => Promise<void>;
+  /** Wait until a frame is due and the screen draws. Without it, `sleep` is used. */
+  untilFrame?: ((due: number) => Promise<void>) | undefined;
   renderer?: (() => Renderer | null) | undefined;
   onStatus?: ((text: string) => void) | undefined;
   onError?: ((message: string) => void) | undefined;
@@ -211,6 +263,8 @@ export function meshRunConfig(
     default_action: manifest.default_action,
     max_steps: manifest.max_steps,
     redundancy: manifest.redundancy,
+    max_prediction: manifest.max_prediction,
+    frames_per_part: manifest.frames_per_part,
   });
 }
 
@@ -344,14 +398,49 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
       }
       await sleep(READY_REPEAT_MS);
     }
-    status('the peer game is running');
+    status(
+      manifest.controls
+        ? 'the peer game is running: click it to use the mouse'
+        : 'the peer game is running',
+    );
     let due = now();
+    const mouse = config.mouse ?? stillMouse();
+    // A press from before the first frame is not an action in the game.
+    const taps = config.taps ?? [];
+    taps.length = 0;
+    const owner =
+      handoff.bootstrap.local_peer_handle === handoff.bootstrap.capture_owner_handle;
+    let submitted = false;
+    // Give the server one part of the match. The claim of a part names its own
+    // frames, and the claim of the last part names the whole match.
+    const submit = async ([text, hashes]: MeshPart, whole?: string[]): Promise<void> => {
+      const named = whole ?? hashes;
+      submitted = await handoff.submitCapture(
+        await computeDigest(named, hash),
+        named.length,
+        text,
+        { algorithm: 'sha-256', hex: await hash(new TextEncoder().encode(text)) },
+      );
+    };
 
-    for (let frame = 0; ; frame += 1) {
-      if (frame > manifest.max_steps + grace) {
+    for (let afterEnd = 0; ; ) {
+      if (driver.ended() && (afterEnd += 1) > grace) {
         throw new Error('the peer mesh never closed its episode barrier');
       }
-      for (const text of driver.tick(actionFor(manifest, pressed))) {
+      let texts: string[];
+      if (driver.waits()) {
+        // The mouse is not read, so what it did is in the next frame.
+        texts = driver.linger();
+      } else if (manifest.controls) {
+        texts = driver.play([...pressed], ...readMouse(mouse));
+      } else if (manifest.input_mode === 'single_keystroke') {
+        // One press is one action, so the others must not play it two times.
+        const idle = manifest.default_action;
+        texts = driver.tick(taps.shift() ?? idle, idle);
+      } else {
+        texts = driver.tick(actionFor(manifest, pressed));
+      }
+      for (const text of texts) {
         for (const channel of channels) {
           channel.send(text);
         }
@@ -363,13 +452,17 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
           surface.draw({ commands });
         }
       }
+      const part = owner ? driver.nextPart(false) : null;
+      if (part !== null) {
+        await submit(part);
+      }
       if (driver.readyToFinalize()) {
         break;
       }
       due += interval;
       const wait = due - now();
       if (wait > 0) {
-        await sleep(wait);
+        await (config.untilFrame ? config.untilFrame(due) : sleep(wait));
         continue;
       }
       if (now() - due > catchUp * interval) {
@@ -392,14 +485,10 @@ export function createMeshExecutor(config: MeshExecutorConfig): {
     const digest = await computeDigest(hashes, hash);
     const frameCount = driver.frameCount();
     await handoff.complete(digest, frameCount);
-    let submitted = false;
-    if (handoff.bootstrap.local_peer_handle === handoff.bootstrap.capture_owner_handle) {
-      const payload = driver.capturePayloadJson();
-      const payloadDigest: Digest = {
-        algorithm: 'sha-256',
-        hex: await hash(new TextEncoder().encode(payload)),
-      };
-      submitted = await handoff.submitCapture(digest, frameCount, payload, payloadDigest);
+    for (let part = owner ? driver.nextPart(true) : null; part !== null; ) {
+      const next = driver.nextPart(true);
+      await submit(part, next === null ? hashes : undefined);
+      part = next;
     }
     status('waiting for the other players...');
     const result: MeshRunResult = {
@@ -521,18 +610,24 @@ async function loadPyodideRuntime(): Promise<PyodideInterface> {
  */
 export async function preloadMeshRuntime(
   manifest: MeshManifest,
-  options: { onStatus?: (text: string) => void } = {},
+  options: {
+    onStatus?: (text: string) => void;
+    /** Where a declared file is served, by the name the study gave it. */
+    addressOf?: (name: string) => string | null;
+  } = {},
 ): Promise<MeshRuntime> {
   const onStatus = options.onStatus;
   onStatus?.('loading the python runtime...');
   const pyodide = await loadPyodideRuntime();
-  if (manifest.requires.length > 0) {
+  const packages = manifest.packages ?? [];
+  if (manifest.requires.length + packages.length > 0) {
     await pyodide.loadPackage('micropip');
     const micropip = pyodide.pyimport('micropip');
     for (const requirement of manifest.requires) {
       onStatus?.('installing ' + requirement + '...');
       await micropip.install(requirement);
     }
+    await installPackages(micropip, packages, options);
   }
   // The prelude supplies the few platform names the shipped modules import, then
   // each module runs under its own name, then the study's environment, then the
@@ -550,29 +645,32 @@ export async function preloadMeshRuntime(
   onStatus?.('the peer game is ready');
 
   const call = <T>(name: string): T => pyodide.globals.get(name) as T;
+  const textsOf = (value: PyProxy): string[] =>
+    value.toJs({ create_proxies: false }) as string[];
   return {
     boot(runConfigJson: string): MeshDriver {
       call<(config: string) => void>('_mug_mesh_boot')(runConfigJson);
       return {
         receive: call<(remote: string, text: string) => void>('_mug_mesh_receive'),
-        tick: (action: number): string[] =>
-          call<(action: number) => PyProxy>('_mug_mesh_tick')(action).toJs({
-            create_proxies: false,
-          }) as string[],
+        waits: call<() => boolean>('_mug_mesh_waits'),
+        ended: call<() => boolean>('_mug_mesh_ended'),
+        tick: (...did): string[] =>
+          textsOf(call<(...did: unknown[]) => PyProxy>('_mug_mesh_tick')(...did)),
+        play: (...did): string[] =>
+          textsOf(call<(...did: unknown[]) => PyProxy>('_mug_mesh_play')(...did)),
         readyMark: call<() => string>('_mug_mesh_ready_mark'),
         peersStarted: call<() => boolean>('_mug_mesh_peers_started'),
         linger: (): string[] =>
-          call<() => PyProxy>('_mug_mesh_linger')().toJs({
-            create_proxies: false,
-          }) as string[],
+          textsOf(call<() => PyProxy>('_mug_mesh_linger')()),
         readyToFinalize: call<() => boolean>('_mug_mesh_ready'),
         finalize: call<() => void>('_mug_mesh_finalize'),
         frameHashes: (): string[] =>
-          call<() => PyProxy>('_mug_mesh_hashes')().toJs({
-            create_proxies: false,
-          }) as string[],
+          textsOf(call<() => PyProxy>('_mug_mesh_hashes')()),
         frameCount: call<() => number>('_mug_mesh_frames'),
-        capturePayloadJson: call<() => string>('_mug_mesh_payload'),
+        nextPart: (final): MeshPart | null => {
+          const part = call<(final: boolean) => PyProxy | undefined>('_mug_mesh_part')(final);
+          return part ? (part.toJs({ create_proxies: false }) as MeshPart) : null;
+        },
         commands: (): SurfaceCommand[] | null => {
           const value = call<() => PyProxy | null>('_mug_mesh_commands')();
           return value === null

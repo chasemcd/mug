@@ -26,12 +26,18 @@ the mesh reports a disputed frame rather than a silently split record.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from mug.game.determinism import state_hash
-from mug.game.mesh import HashPacket, InputPacket, PeerEngine, ReplicaFrame
+from mug.game.mesh import (
+    Action,
+    HashPacket,
+    InputPacket,
+    PeerEngine,
+    ReplicaFrame,
+)
 from mug.game.wire import (
     ReadyPacket,
     decode,
@@ -44,6 +50,13 @@ from mug.kernel import Digest
 
 CAPTURE_SCHEMA = "mug.browser-mesh.capture"
 CAPTURE_VERSION = 1
+
+# The largest part of a capture, as text. The API-09 submission carries at most
+# 1 MiB, and a part stops well under it.
+_PART_BYTES = 500_000
+
+# A peer that is in front of another one waits one frame at the most in this many.
+_FRAMES_BETWEEN_WAITS = 8
 
 # The engine binds a mesh digest and a record timestamp onto the records it can
 # build. A browser never asks it for one, and it holds neither value, so these
@@ -72,9 +85,14 @@ class MeshRunConfig:
     seed: int
     input_delay: int = 2
     snapshot_interval: int = 5
-    default_action: int = 0
+    default_action: Action = 0
     max_steps: int = 200
     redundancy: int = 10
+    # How many frames this peer plays on guesses before it waits for the others.
+    max_prediction: int = 8
+    # How many frames the capture owner reports together while the game goes on.
+    # Zero reports everything at the end.
+    frames_per_part: int = 0
 
 
 class MeshDriverError(RuntimeError):
@@ -128,6 +146,17 @@ class MeshDriver:
         # The peers heard from since the boot, by ready mark or by input. Frame
         # zero waits for all of them (``peers_started``).
         self._started: set[str] = set()
+        # For each peer: how many frames this peer is in front of it, smoothed,
+        # and how many frames it says that it is in front.
+        self._lead: dict[str, float] = {}
+        self._their_lead: dict[str, int] = {}
+        self._waited_at = 0
+        self._guess: Action = None
+        # One digest for each frame that every peer agreed on, and how many of the
+        # frames were reported.
+        self._hashes: list[str] = []
+        self._reported = 0
+        self._boundary_owed = True
         # The engine names its room, not the server's interaction or episode. Those
         # identities only reach the records the server builds from the reported
         # trajectory, and the browser builds no record.
@@ -211,7 +240,7 @@ class MeshDriver:
         outbound: list[Mapping[str, Any]] = []
         repeat = self._engine.resend_recent()
         if repeat is not None:
-            outbound.append(encode_input(repeat))
+            outbound.append(self._input_message(repeat))
         end_packet = self._engine.announce_end()
         if end_packet is not None:
             outbound.append(encode_end(end_packet))
@@ -219,12 +248,43 @@ class MeshDriver:
 
     # -- the per-frame call ----------------------------------------------------
 
-    def tick(self, action: int) -> list[str]:
-        """Run one frame and return the text to send to every peer."""
+    def waits(self) -> bool:
+        """Say whether this peer must wait now, and send ``linger`` in place of a frame.
+
+        There are two reasons. The inputs of a peer did not arrive for a long time:
+        each frame played on guesses is a frame to play again. Or this peer is in
+        front: two computers do not count time in the same way, and one can be too
+        slow for the game. Without a wait the one in front plays more and more
+        frames on guesses.
+        """
+        self._drain()
+        engine = self._engine
+        if engine.ended():
+            return False
+        if engine.predicting() >= self._config.max_prediction:
+            return True
+        # Each side sees the other one too far back, because a message takes time.
+        # Half of the difference is what is left when that time is taken out.
+        in_front = max(
+            ((lead - self._their_lead[peer]) / 2 for peer, lead in self._lead.items()),
+            default=0.0,
+        )
+        if in_front < 1 or engine.frame() < self._waited_at + _FRAMES_BETWEEN_WAITS:
+            return False
+        self._waited_at = engine.frame()
+        return True
+
+    def tick(self, action: Action, guess: Action = None) -> list[str]:
+        """Run one frame and return the text to send to every peer.
+
+        ``guess`` is what the next action most likely is, when that is not
+        ``action`` again. The other peers play it until the next input arrives.
+        """
         self._drain()
         outbound: list[Mapping[str, Any]] = []
         if not self._engine.ended():
-            outbound.append(encode_input(self._engine.submit_local(int(action))))
+            self._guess = guess
+            outbound.append(self._input_message(self._engine.submit_local(action)))
         else:
             # The episode's length is fixed, so nothing new is scheduled -- but this
             # peer keeps repeating what it played until the barrier closes. The tail
@@ -233,14 +293,20 @@ class MeshDriver:
             # the last one.
             repeat = self._engine.resend_recent()
             if repeat is not None:
-                outbound.append(encode_input(repeat))
+                outbound.append(self._input_message(repeat))
         self._engine.advance()
+        self._name_agreed_frames()
         for hash_packet in self._engine.outbound_hashes():
             outbound.append(encode_hash(hash_packet))
         end_packet = self._engine.announce_end()
         if end_packet is not None:
             outbound.append(encode_end(end_packet))
         return [json.dumps(message, separators=(",", ":")) for message in outbound]
+
+    def _input_message(self, packet: InputPacket) -> dict[str, Any]:
+        """Encode one input packet, with the guess and the lead of this peer."""
+        ahead = round(max(self._lead.values(), default=0.0))
+        return encode_input(replace(packet, guess=self._guess, ahead=ahead))
 
     def _drain(self) -> None:
         """Route every held message into the engine, with no step between them."""
@@ -257,12 +323,16 @@ class MeshDriver:
             elif isinstance(packet, InputPacket):
                 self._started.add(packet.sender)
                 self._engine.receive_input(packet)
+                lead = self._engine.frame() - packet.current_frame
+                before = self._lead.get(packet.sender, float(lead))
+                self._lead[packet.sender] = before + (lead - before) / 16
+                self._their_lead[packet.sender] = packet.ahead
             elif isinstance(packet, HashPacket):
                 self._engine.receive_hash(packet)
             else:
                 self._engine.receive_end(packet)
 
-    def _step(self, actions: Mapping[str, int]) -> ReplicaFrame:
+    def _step(self, actions: Mapping[str, Action]) -> ReplicaFrame:
         """Step the study replica once for the whole frozen action set."""
         return _frame_of(self._replica.step(dict(actions)))
 
@@ -294,19 +364,59 @@ class MeshDriver:
         same way. The caller digests this list of strings to name the trajectory,
         so the identity of a run never depends on how a language writes a number.
         """
-        return [
-            state_hash(record.canonical()).hex
-            for record in self._engine.canonical_trajectory()
-        ]
+        rest = self._engine.canonical_trajectory()[len(self._hashes) :]
+        return self._hashes + [state_hash(record.canonical()).hex for record in rest]
 
-    def capture_payload(self) -> dict[str, Any]:
-        """Return the whole trajectory the designated owner submits for capture.
+    def _name_agreed_frames(self) -> None:
+        """Make the digest of each new frame that every peer agreed on.
 
-        The payload names peers by their public room handles, never by a contract
-        actor identity: the browser holds no such identity, and the server binds
-        the handles back to its own actors when it records the episode. So the
-        payload carries what the browser can honestly claim, and no more.
+        It is done while the game goes on. All of them together at the end of a long
+        match would stop the page.
         """
+        while len(self._hashes) < self._engine.verified_frames():
+            record = self._engine.canonical_frame(len(self._hashes))
+            self._hashes.append(state_hash(record.canonical()).hex)
+
+    def next_part(self, *, final: bool = False) -> str | None:
+        """Return the next part of the capture as text, or None when there is none.
+
+        A part holds only frames that every peer agreed on, so what the server has
+        is right also when somebody leaves before the end. With ``final`` the rest
+        of the match is given, in one part or more; the last one has the boundary.
+        """
+        if final:
+            if not self._boundary_owed:
+                return None
+            end = self.frame_count()
+        else:
+            end = self._engine.verified_frames()
+            wanted = self._config.frames_per_part
+            if wanted < 1 or end - self._reported < wanted:
+                return None
+        first = self._reported
+        frames: list[str] = []
+        held = 0
+        while self._reported < end and held < _PART_BYTES:
+            record = self._engine.canonical_frame(self._reported)
+            frames.append(
+                json.dumps(record.canonical(), separators=(",", ":"), sort_keys=True)
+            )
+            held += len(frames[-1])
+            self._reported += 1
+        payload = self._payload_head()
+        payload["first_frame"] = first
+        if final and self._reported == end:
+            payload["boundary"] = self.boundary()
+            self._boundary_owed = False
+        head = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+        return head[:-1] + ',"frames":[' + ",".join(frames) + "]}"
+
+    def reported(self) -> int:
+        """Return how many frames ``next_part`` gave until now."""
+        return self._reported
+
+    def _payload_head(self) -> dict[str, Any]:
+        """Return what names a capture payload, without its frames."""
         return {
             "schema": CAPTURE_SCHEMA,
             "version": CAPTURE_VERSION,
@@ -314,6 +424,18 @@ class MeshDriver:
             "room_handle": self._config.room_handle,
             "negotiation_generation": self._config.negotiation_generation,
             "frozen_peer_handles": list(self._config.peer_actor_ids),
+        }
+
+    def capture_payload(self) -> dict[str, Any]:
+        """Return the whole trajectory as one payload.
+
+        The payload names peers by their public room handles, never by a contract
+        actor identity: the browser holds no such identity, and the server binds
+        the handles back to its own actors when it records the episode. So the
+        payload carries what the browser can honestly claim, and no more.
+        """
+        return {
+            **self._payload_head(),
             "frames": [
                 record.canonical() for record in self._engine.canonical_trajectory()
             ],
@@ -356,21 +478,31 @@ class MeshDriver:
 
 
 def boot_mesh_driver(
-    config_json: str, make_replica: Any, draw: Any = None
+    config_json: str,
+    make_replica: Any,
+    draw: Any = None,
+    act: Callable[..., Any] | None = None,
 ) -> MeshDriver:
     """Build one driver from the manifest values the browser holds as text.
 
     The browser passes plain text over the Python boundary, so no live proxy
     crosses it. The study's ``make_replica`` takes the frozen peer set and the
-    shared seed, so every peer starts from the identical state.
+    shared seed, so every peer starts from the identical state. The replica is then
+    told which peer it is drawn for, in ``local_actor_id``.
+
+    ``act`` is the controls function of the study. What it makes of no keys and a
+    still mouse is the action of the first frames, which no input reaches.
     """
     loaded: Any = json.loads(config_json)
     if not isinstance(loaded, dict):
         raise MeshDriverError("the mesh run configuration is not an object")
     values: dict[str, Any] = dict(cast("dict[str, Any]", loaded))
     values["peer_actor_ids"] = tuple(cast("Sequence[str]", values["peer_actor_ids"]))
+    if act is not None:
+        values["default_action"] = act([], 0, 0, False, False)
     config = MeshRunConfig(**values)
     replica = make_replica(config.peer_actor_ids, config.seed)
+    replica.local_actor_id = config.local_actor_id
     return MeshDriver(config, replica, draw)
 
 

@@ -37,6 +37,7 @@ import {
   stillMouse,
   playBrowserEpisode,
   preloadBrowserGame,
+  screenFrame,
   BrowserRuntime,
 } from './browserGame.js';
 import {
@@ -172,7 +173,7 @@ export class ParticipantClient {
   private readonly pressed = new Set<string>();
   // The presses not yet played, and the game that counts presses (or null).
   private readonly taps: number[] = [];
-  private tapped: BrowserManifest | null = null;
+  private tapped: BrowserManifest | MeshManifest | null = null;
   // The mouse of a game with a `controls` function, and how to give it back.
   private readonly mouse: MouseState = stillMouse();
   private dropMouse: (() => void) | null = null;
@@ -1048,6 +1049,7 @@ export class ParticipantClient {
     }
     this.meshPreload = preloadMeshRuntime(manifest, {
       onStatus: (text) => this.report(text, true),
+      addressOf: (name) => this.assets.url(name),
     });
     this.meshPreload.catch(() => this.report('failed to load the peer runtime', false));
   }
@@ -1060,6 +1062,10 @@ export class ParticipantClient {
     const manifest = delivery.manifest;
     if (manifest && manifest.mode === 'peer') {
       this.startMeshPreload(manifest);
+      this.tapped = manifest.input_mode === 'single_keystroke' ? manifest : null;
+      if (manifest.controls && this.fitting) {
+        this.takeMouse(this.fitting.canvas);
+      }
     }
     this.report('waiting for another player...', true);
     await this.countdown(delivery.countdown);
@@ -1069,9 +1075,12 @@ export class ParticipantClient {
     return createMeshExecutor({
       prepare: (): Promise<MeshSession> => this.meshSession(),
       pressed: this.pressed,
+      taps: this.taps,
+      mouse: this.mouse,
       hash: this.config.env.hash,
-      now: () => Date.now(),
+      now: () => performance.now(),
       sleep,
+      untilFrame: screenFrame,
       renderer: () => this.renderer,
       onStatus: (text) => this.report(text, true),
       onError: (message) => this.report('peer game failed: ' + message, false),

@@ -49,6 +49,8 @@ class BrowserP2PConfig:
     study_version: StudyVersionRef = field(default_factory=_default_study_version)
     ice: IceServerConfig = field(default_factory=IceServerConfig)
     ice_endpoint: str = "/api/p2p/ice"
+    # The game activity that this mount plays, when the study named one.
+    activity_key: str | None = None
 
     def __post_init__(self) -> None:
         if self.game is None and self.verify_capture is None:

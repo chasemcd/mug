@@ -385,7 +385,7 @@ def _queue(session: Session, delivery: dict[str, Any]) -> None:
                 delivery = {**delivery, "icons": icons}
         elif manifest is not None:
             delivery = {**delivery, "mode": "browser", "manifest": manifest}
-        elif isinstance(mesh_manifest, dict):
+        elif isinstance(mesh_manifest, dict) and _in_browsers(session):
             delivery = {**delivery, "mode": "peer", "manifest": mesh_manifest}
         else:
             delivery = {**delivery, "mode": "server"}
@@ -684,6 +684,14 @@ def _browser_manifest(session: Session) -> dict[str, Any] | None:
     if mint is None or not isinstance(key, str):
         return None
     return cast("MintBrowserGame", mint)(session, key)
+
+
+def _in_browsers(session: Session) -> bool:
+    """Say whether the peer game of the application is for the current activity. An
+    activity that names its own environment says where it runs."""
+    key = session.state.get("game_activity_key")
+    plays = _study_of(session).game_activities.get(cast("str", key))
+    return plays is None or plays.runs == "browser"
 
 
 def _preload_manifest(session: Session) -> dict[str, Any] | None:
@@ -5607,9 +5615,8 @@ def build_browser_p2p_on_game(
     enrollment, visit, and principal before the coordinator sees it, so a frame
     can never name its own identity.
 
-    The mount needs a durable enrollment, so it needs the launch gate. A
-    connection with no enrollment is not admitted to the waiting room, and its
-    flow advances past the game with nothing captured.
+    Behind the launch gate each person has a durable enrollment. In an open study
+    (``study.run()``) there is none, and the person gets one for this game.
     """
 
     async def on_game(websocket: WebSocket, session: Session) -> None:
@@ -5640,9 +5647,12 @@ async def _play_browser_p2p(
     terminal effect.
     """
     visit_id = session.state.get("visit_id")
-    enrollment_id = session.state.get("enrollment_id")
-    if not isinstance(visit_id, str) or not isinstance(enrollment_id, str):
+    if not isinstance(visit_id, str):
         return None
+    enrollment_id = cast(
+        "str",
+        session.state.get("enrollment_id") or coordinator.new_enrollment_id(),
+    )
 
     async def send(effect: RoomEffect) -> None:
         await websocket.send_json(effect_frame(effect))

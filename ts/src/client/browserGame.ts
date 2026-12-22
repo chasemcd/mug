@@ -410,6 +410,28 @@ async function buildPartner(
   }
 }
 
+/**
+ * Install the package files of the study. The address ends in the file name,
+ * because the installer reads the name and the version of the package from it.
+ */
+export async function installPackages(
+  micropip: { install(requirement: string): Promise<void> },
+  packages: [string, string][] | undefined,
+  options: {
+    onStatus?: (text: string) => void;
+    addressOf?: (name: string) => string | null;
+  },
+): Promise<void> {
+  for (const [name, file] of packages ?? []) {
+    const address = options.addressOf?.(name);
+    if (!address) {
+      throw new Error('the study declared no package file named ' + file);
+    }
+    options.onStatus?.('installing ' + file + '...');
+    await micropip.install(new URL(address + '/' + file, location.href).href);
+  }
+}
+
 let booted: Promise<PyodideInterface> | null = null;
 
 async function loadPyodideRuntime(): Promise<PyodideInterface> {
@@ -447,16 +469,7 @@ export async function preloadBrowserGame(
     onStatus?.('installing ' + requirement + '...');
     await micropip.install(requirement);
   }
-  // A package file of the study. The address ends in the file name, because
-  // the installer reads the name and the version of the package from it.
-  for (const [name, file] of manifest.packages ?? []) {
-    const address = options.addressOf?.(name);
-    if (!address) {
-      throw new Error('the study declared no package file named ' + file);
-    }
-    onStatus?.('installing ' + file + '...');
-    await micropip.install(new URL(address + '/' + file, location.href).href);
-  }
+  await installPackages(micropip, manifest.packages, options);
   await pyodide.runPythonAsync(manifest.source_bundle);
   // The state-hash hook the server ships, so the client hashes state the exact
   // way the server re-computes it. It runs before the driver, which uses it.
@@ -489,7 +502,7 @@ export async function preloadBrowserGame(
 // Wait until a frame is due, and then for the screen to draw. A game that steps
 // in time with the screen moves smoothly; a timer alone is not in time with it,
 // so the screen shows some frames two times and drops others.
-function screenFrame(due: number): Promise<void> {
+export function screenFrame(due: number): Promise<void> {
   return new Promise<void>((resolve) => {
     // A hidden tab draws nothing, so a timer ends the wait there.
     const late = setTimeout(resolve, Math.max(0, due - performance.now()) + 50);

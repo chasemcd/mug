@@ -404,11 +404,20 @@ class Surface:
         *,
         at: _Place,
         yaw: _Number | None = None,
+        pitch: _Number | None = None,
         scale: _Number = 1,
+        animation: str | None = None,
+        speed: _Number | None = None,
     ) -> None:
         """Draw a 3D model file. ``name`` is the name of a declared asset (a
-        ``.glb`` file). The model does not play its animations."""
-        self._solid("model", object_id, name=name, at=at, yaw=yaw, scale=scale)
+        ``.glb`` file). The x axis of the model is its front: ``yaw`` turns it on
+        the ground and ``pitch`` turns it up. ``animation`` is the name of an
+        animation in the file, which plays again and again. ``speed`` is how fast it
+        plays: 1 is the speed of the file, and a number below 0 plays it backwards."""
+        self._solid(
+            "model", object_id, name=name, at=at, yaw=yaw, pitch=pitch, scale=scale,
+            animation=animation, speed=speed,
+        )  # fmt: skip
 
     def sun(
         self,
@@ -418,12 +427,14 @@ class Surface:
         color: str = "#ffffff",
         strength: _Number = 1,
         shadows: bool = False,
+        reach: _Number = 20,
     ) -> None:
         """Light all of the world from far away. ``toward`` is the direction in
-        which the light goes."""
+        which the light goes. Shadows are drawn out to the distance ``reach`` from
+        the eyes. A smaller distance gives sharper shadows."""
         self._solid(
             "sun", object_id, at=toward, color=color, strength=strength,
-            shadows=shadows,
+            shadows=shadows, reach=reach,
         )  # fmt: skip
 
     def lamp(

@@ -49,6 +49,7 @@ not yet repair one.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -66,6 +67,10 @@ from mug.game.types import (
 from mug.kernel import Digest, UtcInstant
 
 Prediction = Literal["repeat-last", "default-action"]
+
+# One action: a whole number from a key table, or the plain values that the
+# ``controls`` function of a study made. The engine never looks inside it.
+Action = Any
 
 
 @dataclass(frozen=True)
@@ -88,7 +93,7 @@ class ReplicaFrame:
 # The replica seam: step one action set, snapshot the whole replica, restore it.
 # A snapshot is opaque to the engine; the study's snapshot must cover the
 # environment and every random-number generator so a replay is exact.
-StepFn = Callable[[Mapping[str, int]], ReplicaFrame]
+StepFn = Callable[[Mapping[str, Action]], ReplicaFrame]
 SnapshotFn = Callable[[], object]
 RestoreFn = Callable[[object], None]
 
@@ -103,12 +108,19 @@ class InputPacket:
 
     The packet repeats the last few frames of the sender's input, so a dropped
     packet is recovered by the next one without a request. ``current_frame`` is the
-    sender's frame at send time; the engine reads only ``inputs``.
+    sender's frame at send time; the engine reads only ``inputs`` and ``guess``.
+
+    ``guess`` is what the sender says its next input most likely is, if that is
+    not its last input again: a mouse that moved in the last frame does not go on
+    moving, but the keys that are down stay down. ``ahead`` is how many frames the
+    sender is in front of the receivers. The clocks of the peers agree with it.
     """
 
     sender: str
     current_frame: int
-    inputs: tuple[tuple[int, int], ...]
+    inputs: tuple[tuple[int, Action], ...]
+    guess: Action = None
+    ahead: int = 0
 
 
 @dataclass(frozen=True)
@@ -140,7 +152,7 @@ class FrameRecord:
     """
 
     frame_number: int
-    actions: dict[str, int]
+    actions: dict[str, Action]
     rewards: dict[str, float]
     terminated: bool
     truncated: bool
@@ -162,7 +174,18 @@ class FrameRecord:
         }
 
 
-def _action_digest(action: int) -> Digest:
+def _same(left: Action, right: Action) -> bool:
+    """Say whether two actions are written the same way in the record.
+
+    ``1``, ``1.0`` and ``True`` are equal in Python and are three different texts,
+    so a guess that is only equal would give this peer a record of its own.
+    """
+    return left == right and json.dumps(left, sort_keys=True) == json.dumps(
+        right, sort_keys=True
+    )
+
+
+def _action_digest(action: Action) -> Digest:
     """Return the mesh-comparable digest of one peer's action for a frame."""
     return state_hash(action)
 
@@ -194,7 +217,7 @@ class PeerEngine:
         recorded_at: UtcInstant,
         input_delay: int = 0,
         snapshot_interval: int = 5,
-        default_action: int = 0,
+        default_action: Action = 0,
         prediction: Prediction = "repeat-last",
         redundancy: int = 10,
         max_steps: int = 200,
@@ -231,11 +254,14 @@ class PeerEngine:
         self._max_steps = max_steps
 
         self._frame = 0
-        self._inputs: dict[int, dict[str, int]] = {}
-        self._predicted_actions: dict[int, dict[str, int]] = {}
+        self._inputs: dict[int, dict[str, Action]] = {}
+        self._predicted_actions: dict[int, dict[str, Action]] = {}
         self._snapshots: dict[int, object] = {}
-        self._last_real: dict[str, int] = {}
-        self._local_history: dict[str, list[tuple[int, int]]] = {}
+        self._last_real: dict[str, Action] = {}
+        # For each peer: the last frame it sent an input for, and its own guess of
+        # what comes after that frame.
+        self._heard: dict[str, tuple[int, Action]] = {}
+        self._local_history: dict[str, list[tuple[int, Action]]] = {}
         self._speculative: dict[int, FrameRecord] = {}
         self._canonical: dict[int, FrameRecord] = {}
         self._confirmed = -1
@@ -246,7 +272,7 @@ class PeerEngine:
         self._end_frame: int | None = None
         self._peer_ends: dict[str, int] = {}
         self._hash_evidence: dict[int, dict[str, Digest]] = {}
-        self._sent_hashes: set[int] = set()
+        self._announced = -1
         self._rollback_count = 0
         self._max_rollback_depth = 0
         self._repair_count = 0
@@ -260,7 +286,7 @@ class PeerEngine:
 
     # -- local input and the outbound packets ----------------------------------
 
-    def submit_local(self, action: int) -> InputPacket:
+    def submit_local(self, action: Action) -> InputPacket:
         """Schedule the local input at ``frame + input_delay`` and build a packet.
 
         The delayed input reaches the peers before the delayed frame steps, so a
@@ -269,7 +295,7 @@ class PeerEngine:
         """
         return self._submit_input(self._actor_id, action)
 
-    def submit_for(self, actor_id: str, action: int) -> InputPacket:
+    def submit_for(self, actor_id: str, action: Action) -> InputPacket:
         """Schedule a bot seat's input this node holds authority over, and pack it.
 
         A bot seat has no human and no engine of its own: exactly one peer -- the one
@@ -286,7 +312,7 @@ class PeerEngine:
             raise ValueError("submit_for a seat in the frozen peer set")
         return self._submit_input(actor_id, action)
 
-    def _submit_input(self, actor: str, action: int) -> InputPacket:
+    def _submit_input(self, actor: str, action: Action) -> InputPacket:
         """Schedule one locally-sourced seat's input and build its redundant packet."""
         target = self._frame + self._input_delay
         self._inputs.setdefault(target, {})[actor] = action
@@ -329,6 +355,9 @@ class PeerEngine:
         """
         if packet.sender == self._actor_id:
             return
+        last = packet.inputs[-1][0]
+        if last > self._heard.get(packet.sender, (-1, None))[0]:
+            self._heard[packet.sender] = (last, packet.guess)
         for frame, action in packet.inputs:
             known = self._inputs.setdefault(frame, {})
             if packet.sender in known:
@@ -338,7 +367,7 @@ class PeerEngine:
             if (
                 frame < self._frame
                 and packet.sender in predicted
-                and predicted[packet.sender] != action
+                and not _same(predicted[packet.sender], action)
             ):
                 self._pending_rollback = (
                     frame
@@ -391,16 +420,16 @@ class PeerEngine:
         self._end_frame = end_frame_exclusive
         self._peer_ends[self._actor_id] = end_frame_exclusive
 
-    def _resolve_actions(self, frame: int) -> tuple[dict[str, int], frozenset[str]]:
+    def _resolve_actions(self, frame: int) -> tuple[dict[str, Action], frozenset[str]]:
         """Resolve every peer's action for a frame, predicting the missing ones."""
         known = self._inputs.get(frame, {})
-        resolved: dict[str, int] = {}
+        resolved: dict[str, Action] = {}
         predicted: set[str] = set()
         for peer in self._peers:
             if peer in known:
                 resolved[peer] = known[peer]
             else:
-                resolved[peer] = self._predict(peer)
+                resolved[peer] = self._predict(peer, frame)
                 predicted.add(peer)
         if predicted:
             self._predicted_actions[frame] = {
@@ -412,9 +441,13 @@ class PeerEngine:
             self._last_real[peer] = action
         return resolved, frozenset(predicted)
 
-    def _predict(self, peer: str) -> int:
-        """Predict a missing peer input: repeat its last real input, or default."""
+    def _predict(self, peer: str, frame: int) -> Action:
+        """Predict a missing peer input: the peer's own guess of what comes after
+        its last input, or its last real input again, or the default."""
         if self._prediction == "repeat-last":
+            last, guess = self._heard.get(peer, (-1, None))
+            if guess is not None and last < frame:
+                return guess
             return self._last_real.get(peer, self._default_action)
         return self._default_action
 
@@ -424,11 +457,18 @@ class PeerEngine:
             self._snapshots[frame] = self._snapshot()
 
     def _update_verified(self) -> None:
-        """Advance the verified frame over the run of frames every peer agreed on."""
-        frame = self._verified_through + 1
-        while frame <= self._promoted and self._status(frame)[0] == "verified":
-            frame += 1
-        self._verified_through = frame - 1
+        """Advance to the last frame every peer agreed on.
+
+        A frame whose hash did not arrive does not stop it: nobody sends a lost hash
+        again, and peers with the same state in a later frame had the same frames
+        before it. A frame that is known to be different does stop it.
+        """
+        for frame in range(self._verified_through + 1, self._promoted + 1):
+            status = self._status(frame)[0]
+            if status == "disputed":
+                break
+            if status == "verified":
+                self._verified_through = frame
 
     def _prune_snapshots(self) -> None:
         """Drop the snapshots nothing can need again.
@@ -467,7 +507,7 @@ class PeerEngine:
     def _record(
         self,
         frame: int,
-        actions: dict[str, int],
+        actions: dict[str, Action],
         predicted: frozenset[str],
         result: ReplicaFrame,
     ) -> FrameRecord:
@@ -542,13 +582,11 @@ class PeerEngine:
     def outbound_hashes(self) -> list[HashPacket]:
         """Return the state-hash packets for confirmed frames not yet announced."""
         packets: list[HashPacket] = []
-        for frame in range(self._promoted + 1):
-            if frame in self._sent_hashes:
-                continue
-            record = self._canonical.get(frame)
-            if record is None:
-                continue
-            self._sent_hashes.add(frame)
+        # Only the new frames: a look at every frame so far, on every frame, is what
+        # makes the end of a long match slower than its start.
+        for frame in range(self._announced + 1, self._promoted + 1):
+            record = self._canonical[frame]
+            self._announced = frame
             self._hash_evidence.setdefault(frame, {})[self._actor_id] = (
                 record.state_hash
             )
@@ -630,6 +668,25 @@ class PeerEngine:
         for frame in list(self._canonical):
             if frame >= end:
                 del self._canonical[frame]
+
+    def frame(self) -> int:
+        """Return the frame this peer plays next."""
+        return self._frame
+
+    def predicting(self) -> int:
+        """Return how many frames this peer would play before the last input that
+        every other peer sent. Each of these frames can be played again."""
+        others = [peer for peer in self._peers if peer != self._actor_id]
+        heard = [self._heard.get(peer, (-1, None))[0] for peer in others]
+        return max(0, self._frame - max(self._input_delay - 1, min(heard, default=-1)))
+
+    def canonical_frame(self, frame: int) -> FrameRecord:
+        """Return one frame of the canonical trajectory."""
+        return self._canonical[frame]
+
+    def verified_frames(self) -> int:
+        """Return how many frames, from the first, every peer agreed on."""
+        return self._verified_through + 1
 
     def ended(self) -> bool:
         """Return whether the local episode has ended."""
@@ -730,7 +787,7 @@ class PeerEngine:
             for frame, act in self._predicted_actions.items()
             if frame < anchor
         }
-        self._sent_hashes = {frame for frame in self._sent_hashes if frame < anchor}
+        self._announced = min(self._announced, anchor - 1)
         self._hash_evidence = {
             frame: ev for frame, ev in self._hash_evidence.items() if frame < anchor
         }

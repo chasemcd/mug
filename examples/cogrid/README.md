@@ -43,15 +43,14 @@ ollama signin   # the chef runs on gpt-oss:120b-cloud
 uv run python -m examples.cogrid.overcooked_llm_chat
 ```
 
-The peer-to-peer study gates entry on a launch ticket: the application prints one
-at start, and the second participant needs a second ticket against the same store.
+The peer-to-peer study needs two people: open its address in two browser windows.
 
 ## The pieces
 
 - `env.py` — the kitchen this study hands over, its scene, and its drawing. A
   server-run study and the browser study name `overcooked_kitchen()` and nothing
   else: for `client_side=True`, MUG writes the browser program from the same
-  functions. The peer-to-peer study still carries a written program.
+  functions, for one person and for two.
 - `partners.py` — the policies a participant is compared between.
   `exported_partner` is the trained network the legacy study played against;
   `scripted_chef` fetches, cooks, and delivers, so it runs the kitchen on its own

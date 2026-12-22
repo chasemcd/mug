@@ -1,0 +1,155 @@
+"""The arena example: its model files, and its game when the package is built.
+
+These modules use ASD-STE100 Simplified Technical English.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from examples.arena.art import people
+from mug.game.browser_mesh import (
+    browser_mesh_manifest,
+    joined_capture,
+    mesh_run_config,
+)
+from mug.game.browser_mesh_driver import boot_mesh_driver
+from mug.mounts import peer_game_for
+
+STILL = {"forward": 0, "left": 0, "turn": 0.0, "aim": 0.0, "jump": 0, "fire": 0}
+
+
+def test_a_player_model_has_its_animations_and_whole_numbers(tmp_path: Path) -> None:
+    path = tmp_path / "legs.glb"
+    people.legs("red", False).save(path)
+    data = path.read_bytes()
+    magic, version, size, long = struct.unpack("<4I", data[:16])
+    assert (magic, version, size) == (0x46546C67, 2, len(data))
+    told = json.loads(data[20 : 20 + long])
+    assert {one["name"] for one in told["animations"]} == {"idle", "run", "jump"}
+    # Each block of numbers is inside the file, and starts where a reader needs it.
+    room = told["buffers"][0]["byteLength"]
+    for view in told["bufferViews"]:
+        assert view["byteOffset"] % 4 == 0
+        assert view["byteOffset"] + view["byteLength"] <= room
+
+
+@pytest.fixture
+def match() -> Any:
+    pytest.importorskip("mug_arena")
+    from examples.arena.study import Arena
+
+    made = Arena()
+    made.reset()
+    return made
+
+
+def test_the_arena_gets_each_turn_and_each_short_click(match: Any) -> None:
+    from examples.arena.study import scene
+
+    start = scene(match)["players"][0]["view"]
+    for frame in range(18):  # 18 frames are 5 steps of the arena
+        match.step({**STILL, "turn": 0.01, "fire": int(frame == 1)})
+        yaw = scene(match)["players"][0]["view"]
+        assert yaw == pytest.approx(start + 0.01 * (frame + 1), abs=1e-5)
+    assert match.match.steps == 5
+    assert scene(match)["players"][0]["clip"] == 3
+
+
+def test_a_team_that_takes_all_the_points_wins(match: Any) -> None:
+    over = False
+    # The person does nothing, so the blue players win. The match shows it, then ends.
+    for _ in range(match.max_steps):
+        _, reward, over, cut, _ = match.step(STILL)
+        if reward:
+            assert reward == -1 and not over
+        if over or cut:
+            break
+    assert over and match.match.winner == 1
+
+
+def test_a_person_on_the_plate_of_a_point_takes_it(match: Any) -> None:
+    from mug_arena import MIDDLES, parts
+
+    for number, before in ((2, 1), (3, 2), (4, 3)):
+        match.reset()
+        players, _, points = parts(match.match.state, 4)
+        points[:, 0] = [0 if one <= before else 1 for one in range(5)]
+        players[1:, 8], players[1:, 9] = 0, 1000  # the others are dead
+        players[0, :3] = MIDDLES[number]
+        match.step(STILL)
+        for _ in range(8):
+            match.step(STILL)
+        assert points[number, 1] == 0 and points[number, 2] > 0
+
+
+def test_two_people_play_one_match_with_late_messages() -> None:
+    """The program that the browsers get, played by two peers whose messages need 5
+    frames. Both turn, walk and shoot, and both must have the same match."""
+    pytest.importorskip("mug_arena")
+    from examples.arena.study import arena_study
+
+    plays = arena_study(two_people=True).game_activities["arena"]
+    spec = peer_game_for(plays)
+    manifest = browser_mesh_manifest(spec)
+    handles = ("handle_a", "handle_b")
+    peers: dict[str, Any] = {}
+    for me, other in (handles, handles[::-1]):
+        program: dict[str, Any] = {}
+        exec(manifest["source_bundle"], program)
+        config = mesh_run_config(
+            manifest,
+            local_peer_handle=me,
+            peer_handles=(other,),
+            room_handle="room",
+            negotiation_generation=1,
+            seed=0,
+        )
+        config["max_steps"] = 400
+        made = boot_mesh_driver(
+            json.dumps(config), program["make_replica"], program["draw"], program["act"]
+        )
+        peers[me] = (made, program["act"], other)
+    late: list[tuple[int, str, str, str]] = []
+    parts: list[str] = []
+    for frame in range(1000):
+        for due, sender, to, text in [one for one in late if one[0] <= frame]:
+            peers[to][0].receive(sender, text)
+            late.remove((due, sender, to, text))
+        for number, (me, (driver, act, other)) in enumerate(peers.items()):
+            keys = ["w"] if (frame // (40 + 9 * number)) % 2 else ["d", " "]
+            if driver.waits():
+                texts = driver.linger()
+            else:
+                turn, shoots = (frame * 7 + number) % 23 - 11, frame % 50 < 5
+                texts = driver.tick(
+                    act(keys, turn, 1, shoots, False), act(keys, 0, 0, shoots, False)
+                )
+            late += [(frame + 5, me, other, text) for text in texts]
+        part = peers["handle_a"][0].next_part()
+        parts += [part] if part else []
+        if all(driver.ready_to_finalize() for driver, _, _ in peers.values()):
+            break
+    first, second = (peers[handle][0] for handle in handles)
+    for driver in (first, second):
+        driver.finalize()
+        assert driver.rollback_count() > 10 and driver.disputed_frames() == []
+        assert driver.max_rollback_depth() <= 15
+        # Each person sees the match from their own eyes.
+        assert any(one["op"] == "eyes" for one in driver.commands())
+    assert first.frame_hashes() == second.frame_hashes()
+    assert first.frame_count() == 400
+    assert first.commands() != second.commands()
+    # The parts that the server got while the match went on, and the rest.
+    while (part := first.next_part(final=True)) is not None:
+        parts.append(part)
+    assert len(parts) == 2
+    whole = json.loads(joined_capture(parts))
+    assert whole["frames"] == first.capture_payload()["frames"]
+    turns = [frame["actions"]["handle_a"]["turn"] for frame in whole["frames"]]
+    assert len(set(turns)) > 10

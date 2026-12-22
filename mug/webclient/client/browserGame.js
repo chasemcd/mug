@@ -217,6 +217,21 @@ async function buildPartner(manifest, addressOf, onStatus) {
         return null;
     }
 }
+/**
+ * Install the package files of the study. The address ends in the file name,
+ * because the installer reads the name and the version of the package from it.
+ */
+export async function installPackages(micropip, packages, options) {
+    var _a, _b;
+    for (const [name, file] of packages !== null && packages !== void 0 ? packages : []) {
+        const address = (_a = options.addressOf) === null || _a === void 0 ? void 0 : _a.call(options, name);
+        if (!address) {
+            throw new Error('the study declared no package file named ' + file);
+        }
+        (_b = options.onStatus) === null || _b === void 0 ? void 0 : _b.call(options, 'installing ' + file + '...');
+        await micropip.install(new URL(address + '/' + file, location.href).href);
+    }
+}
 let booted = null;
 async function loadPyodideRuntime() {
     const url = 'https://cdn.jsdelivr.net/pyodide/' + PYODIDE_VERSION + '/full/pyodide.mjs';
@@ -231,7 +246,6 @@ async function loadPyodideRuntime() {
  * returns a ready runtime handle the step loop uses with no further wait.
  */
 export async function preloadBrowserGame(manifest, options = {}) {
-    var _a, _b;
     const onStatus = options.onStatus;
     onStatus === null || onStatus === void 0 ? void 0 : onStatus('loading the python runtime...');
     // One Python runtime for the page. A study with two different browser games
@@ -244,16 +258,7 @@ export async function preloadBrowserGame(manifest, options = {}) {
         onStatus === null || onStatus === void 0 ? void 0 : onStatus('installing ' + requirement + '...');
         await micropip.install(requirement);
     }
-    // A package file of the study. The address ends in the file name, because
-    // the installer reads the name and the version of the package from it.
-    for (const [name, file] of (_a = manifest.packages) !== null && _a !== void 0 ? _a : []) {
-        const address = (_b = options.addressOf) === null || _b === void 0 ? void 0 : _b.call(options, name);
-        if (!address) {
-            throw new Error('the study declared no package file named ' + file);
-        }
-        onStatus === null || onStatus === void 0 ? void 0 : onStatus('installing ' + file + '...');
-        await micropip.install(new URL(address + '/' + file, location.href).href);
-    }
+    await installPackages(micropip, manifest.packages, options);
     await pyodide.runPythonAsync(manifest.source_bundle);
     // The state-hash hook the server ships, so the client hashes state the exact
     // way the server re-computes it. It runs before the driver, which uses it.
@@ -285,7 +290,7 @@ export async function preloadBrowserGame(manifest, options = {}) {
 // Wait until a frame is due, and then for the screen to draw. A game that steps
 // in time with the screen moves smoothly; a timer alone is not in time with it,
 // so the screen shows some frames two times and drops others.
-function screenFrame(due) {
+export function screenFrame(due) {
     return new Promise((resolve) => {
         // A hidden tab draws nothing, so a timer ends the wait there.
         const late = setTimeout(resolve, Math.max(0, due - performance.now()) + 50);

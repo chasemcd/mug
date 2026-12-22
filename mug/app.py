@@ -37,7 +37,7 @@ from mug.agents.generation import (
     record_generations,
 )
 from mug.authoring import GitProvenance
-from mug.client.ice import IceGrantError
+from mug.client.ice import IceGrantError, IceServerConfig, TurnSecret
 from mug.client.p2p import P2PIceGrantRequest
 from mug.content import Conversation, Step, Study, demo_study
 from mug.content.assets import StagedAsset, asset_manifest, by_digest, stage_assets
@@ -68,6 +68,7 @@ from mug.kernel.refs import DeploymentRevisionRef, StudyVersionRef
 from mug.launch import provision_launch_ticket
 from mug.login import LoginGate
 from mug.mounts import (
+    CHANNEL,
     Mount,
     browser_game_for,
     chat_for,
@@ -75,6 +76,7 @@ from mug.mounts import (
     chats_for,
     mount_kind,
     mounts_for,
+    peer_game_for,
 )
 from mug.nodes import Node
 from mug.observability import InMemoryTelemetry, Telemetry
@@ -588,6 +590,12 @@ def _add_realtime(
     on_measure = build_measure(gateway, store)
     # A participant who leaves mid-round leaves a run nobody closed.
     on_close = build_close(gateway, store, browser_game)
+    peer_game: OnGame | None = None
+    if browser_p2p is not None:
+        coordinator = P2PCoordinator(gateway, store, browser_p2p, node=node)
+        app.state.p2p_coordinator = coordinator
+        _add_ice_endpoint(app, coordinator)
+        peer_game = build_browser_p2p_on_game(gateway, store, coordinator)
     if chat is not None:
         # Every conversation is a room, including a room of one: that is what
         # commits the interaction, its channels, and who was in each of them.
@@ -632,11 +640,8 @@ def _add_realtime(
         on_game = build_mesh_on_game(gateway, store, matchmaker)
     elif server_game is not None:
         on_game = build_server_on_game(gateway, store, server_game)
-    elif browser_p2p is not None:
-        coordinator = P2PCoordinator(gateway, store, browser_p2p, node=node)
-        app.state.p2p_coordinator = coordinator
-        _add_ice_endpoint(app, coordinator)
-        on_game = build_browser_p2p_on_game(gateway, store, coordinator)
+    elif peer_game is not None:
+        on_game = peer_game
     else:
         # A study writes a conversation on the activity it happens in, so what a
         # composed activity is comes from the study rather than from a mount: the
@@ -652,12 +657,12 @@ def _add_realtime(
     # runtimes in one study. What is mounted through a keyword stays the fallback, so a
     # study is ported when its author ports it.
     if resolved or talks:
-        on_game = build_routed_on_game(
-            _activity_hooks(
-                app, gateway, store, resolved, talks, study, study_version, diagnostics
-            ),
-            on_game,
+        hooks = _activity_hooks(
+            app, gateway, store, resolved, talks, study, study_version, diagnostics
         )
+        if peer_game is not None and browser_p2p and browser_p2p.activity_key:
+            hooks[browser_p2p.activity_key] = peer_game
+        on_game = build_routed_on_game(hooks, on_game)
     # A comparison activity owns the socket the way a game does, and a study puts
     # it after the rounds it asks about, so the router keeps both live and the
     # activity the session is at decides which one runs.
@@ -790,6 +795,15 @@ def _activity_hooks(
             diagnostics=diagnostics,
         )
     return hooks
+
+
+# shortcut: the client loads one peer program for the whole study; give each game
+# activity its own when a study needs a practice round before its peer game.
+_ONE_PEER_GAME = (
+    "a study can have one game that several people play in their browsers, and then "
+    "no other game with client_side=True. Run the other games on the server (take "
+    "out client_side=True)."
+)
 
 
 def _refuse_unplayable_rounds(study: Study | None, **mounted: object) -> None:
@@ -928,8 +942,21 @@ def build_study_app(
         # browser game. The first one is what the application mounts; each game
         # activity then runs its own (``study.programs``).
         for plays in study.game_activities.values():
-            if mount_kind(plays) == "browser_game":
+            kind = mount_kind(plays)
+            if kind == "browser_game":
                 study.programs.setdefault(plays.key, browser_game_for(plays))
+            elif kind == "mesh_game":
+                if browser_p2p is not None:
+                    raise ValueError(_ONE_PEER_GAME)
+                browser_p2p = BrowserP2PConfig(
+                    channel_key=CHANNEL,
+                    size=plays.people,
+                    game=peer_game_for(plays),
+                    ice=ice_from_env(),
+                    activity_key=plays.key,
+                )
+        if browser_p2p is not None and study.programs:
+            raise ValueError(_ONE_PEER_GAME)
         program = next(iter(study.programs.values()), None)
         if isinstance(program, BrowserGameSpec):
             browser_game = program
@@ -1388,6 +1415,26 @@ def gateway_secret_from_env() -> bytes | None:
     """
     secret = os.environ.get("MUG_GATEWAY_SECRET")
     return secret.encode("utf-8") if secret else None
+
+
+def ice_from_env() -> IceServerConfig:
+    """Return the servers that help two browsers find each other.
+
+    Browsers on one network find each other alone. Over the internet they need a
+    STUN server, and a TURN server when a firewall lets no direct connection
+    through. ``MUG_STUN_URLS`` and ``MUG_TURN_URLS`` name them, with a comma between
+    two addresses, and ``MUG_TURN_SECRET`` is the secret of the TURN server.
+    """
+    named = [
+        tuple(one.strip() for one in os.environ.get(name, "").split(",") if one.strip())
+        for name in ("MUG_STUN_URLS", "MUG_TURN_URLS")
+    ]
+    secret = os.environ.get("MUG_TURN_SECRET")
+    return IceServerConfig(
+        turn_secret=TurnSecret(secret.encode("utf-8")) if secret else None,
+        stun_urls=named[0],
+        turn_urls=named[1],
+    )
 
 
 def signing_key_from_env() -> bytes | None:

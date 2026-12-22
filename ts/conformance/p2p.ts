@@ -537,6 +537,7 @@ function fakeRuntime(frames: number): MeshRuntime {
       const heard: string[] = [];
       let frame = 0;
       let started = false;
+      let part = 0;
       return {
         receive: (remote, text) => {
           // Anything heard from a peer proves it started, as the real driver
@@ -550,6 +551,9 @@ function fakeRuntime(frames: number): MeshRuntime {
         readyMark: () => JSON.stringify({ kind: 'ready', sender: config.local_actor_id }),
         peersStarted: () => started,
         linger: () => [],
+        waits: () => false,
+        ended: () => frame >= frames,
+        play: () => [],
         tick: (action) => {
           frame += 1;
           return [JSON.stringify({
@@ -566,7 +570,12 @@ function fakeRuntime(frames: number): MeshRuntime {
           (_unused, index) => String(index).padStart(64, '0'),
         ),
         frameCount: () => frames,
-        capturePayloadJson: () => JSON.stringify({ frames, seed: config.seed }),
+        // Two parts: one while the match goes on, and one at the end.
+        nextPart: (final) => {
+          if (part === (final ? 2 : 1) || (!final && frame < 3)) return null;
+          part += 1;
+          return [JSON.stringify({ part, seed: config.seed }), ['0'.repeat(64)]];
+        },
         commands: () => null,
         rollbackCount: () => 0,
       };
@@ -589,6 +598,8 @@ function meshManifest(): MeshManifest {
     input_delay: 2,
     snapshot_interval: 5,
     redundancy: 10,
+    max_prediction: 8,
+    frames_per_part: 3,
     prelude_source: '',
     runtime_modules: [],
   };
@@ -649,6 +660,12 @@ async function testMeshExecutorPlaysAnEpisode(): Promise<void> {
     outbound.filter((sent) =>
       sent.some((frame) => frame.type === 'p2p_capture_submission')).length,
     1,
+  );
+  // The owner gives the match in parts. The last claim names the whole match.
+  const parts = outbound.flat().filter((frame) => frame.type === 'p2p_capture_submission');
+  assert.deepEqual(
+    parts.map((one) => one.type === 'p2p_capture_submission' && one.submission.frame_count),
+    [1, frames],
   );
   assert.equal(
     results.filter((result) => result.submittedCapture).length,

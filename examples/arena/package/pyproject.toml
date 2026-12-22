@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mug-arena"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["numpy"]
+
+[tool.setuptools]
+packages = ["mug_arena"]
+
+[tool.setuptools.package-data]
+mug_arena = ["*.so", "*.lib", "*.npz"]

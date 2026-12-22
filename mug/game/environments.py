@@ -118,6 +118,8 @@ class Derived:
     max_steps: int | None
     draws: bool
     draw_blocked_by: str | None = None
+    # It has get_state and set_state, so a frame can be played again.
+    restores: bool = False
     blocks: tuple[str, ...] = ()
     asks: tuple[str, ...] = ()
 
@@ -175,6 +177,9 @@ def derive(source: EnvFactory, /, *, action_has_parts: bool = False) -> Derived:
         max_steps=_max_steps_of(built),
         draws=draws,
         draw_blocked_by=why,
+        restores=all(
+            callable(getattr(built, name, None)) for name in ("get_state", "set_state")
+        ),
         blocks=blocks,
         asks=_asks(draws, keys, agents),
     )

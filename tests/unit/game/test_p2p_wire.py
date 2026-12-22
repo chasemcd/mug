@@ -21,6 +21,7 @@ packets; the end path recovers through the node's per-tick re-announcement.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -37,6 +38,7 @@ from mug.game.wire import (
     encode_hash,
     encode_input,
     encode_ready,
+    read_action,
 )
 from mug.kernel import Digest
 
@@ -392,3 +394,20 @@ async def test_a_three_peer_wire_mesh_keeps_parity() -> None:
     reference = rows[min(rows)]
     for actor_rows in rows.values():
         assert actor_rows == reference
+
+
+def test_an_action_with_parts_and_its_guess_go_over_the_wire() -> None:
+    action = {"forward": 1, "turn": -0.25, "fire": True, "keys": ["w"]}
+    packet = InputPacket(
+        sender="a", current_frame=3, inputs=((3, action),), guess={"turn": 0}, ahead=2
+    )
+    assert decode(json.loads(json.dumps(encode_input(packet)))) == packet
+
+
+@pytest.mark.parametrize(
+    "action",
+    [float("nan"), {"turn": float("inf")}, "up", None, [0] * 65, {"x" * 65: 1}],
+)
+def test_an_action_that_is_not_plain_or_too_big_is_refused(action: Any) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        read_action(action)

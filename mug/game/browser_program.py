@@ -482,6 +482,110 @@ def seating_for(person: Any, partners: dict[Any, Any], network: Any = None) -> s
     )
 
 
+# The last part of the program of a game that several people play, each in their own
+# browser. Each browser plays the whole game, and the peers send only their actions
+# (``mug.game.browser_mesh_driver``). When an action arrives late, the browser goes
+# back to a kept state and plays the frames again.
+_PEERS = '''
+
+import copy as _copy
+import random as _rng
+import sys as _sys
+
+_AGENTS = {agents!r}
+_draw_frame = draw
+
+
+def _as_plain(value):
+    """Return a state as plain values, so that the peers can compare a digest."""
+    if isinstance(value, dict):
+        return {{str(key): _as_plain(one) for key, one in value.items()}}
+    if isinstance(value, (list, tuple)):
+        return [_as_plain(one) for one in value]
+    if isinstance(value, (bytes, bytearray)):
+        return value.hex()
+    if hasattr(value, "tobytes"):
+        return [str(value.dtype), list(value.shape), value.tobytes().hex()]
+    return value
+
+
+class _Table:
+    """The environment that each peer plays, and what one person sees of it."""
+
+    def __init__(self, handles, seed):
+        # The server makes the same choice (``BrowserMeshSpec.agent_of``).
+        self.agents = dict(zip(sorted(handles), _AGENTS))
+        self.env = _make_plain_env()
+        _rng.seed(seed)
+        self.numpy = _sys.modules.get("numpy")
+        if self.numpy is not None:
+            self.numpy.random.seed(seed)
+        self.seen, infos = self.env.reset(seed=seed)
+        self.result = ({{}}, False, False, infos)
+
+    def step(self, actions):
+        before = list(self.env.agents)
+        self.seen, rewards, ended, cut, infos = self.env.step(
+            {{
+                agent: actions[handle]
+                for handle, agent in self.agents.items()
+                if agent in before
+            }}
+        )
+        over = all(ended.get(agent) or cut.get(agent) for agent in before)
+        terminated = over and any(ended.get(agent) for agent in before)
+        self.result = (rewards, terminated, over and not terminated, infos)
+        paid = {{
+            handle: float(rewards.get(agent, 0.0))
+            for handle, agent in self.agents.items()
+        }}
+        state = _as_plain(self.env.get_state())
+        return state, paid, terminated, over and not terminated, None
+
+    def snapshot(self):
+        numbers = None if self.numpy is None else self.numpy.random.get_state()
+        # An environment empties ``agents`` at its end, and its own state can leave
+        # that out. A late action can still take the game back before the end.
+        agents = list(self.env.agents)
+        return _copy.deepcopy(self.env.get_state()), agents, _rng.getstate(), numbers
+
+    def restore(self, kept):
+        state, agents, plain, numbers = kept
+        self.env.set_state(_copy.deepcopy(state))
+        self.env.agents = list(agents)
+        _rng.setstate(plain)
+        if numbers is not None:
+            self.numpy.random.set_state(numbers)
+
+
+def make_replica(handles, seed):
+    return _Table(handles, seed)
+
+
+def draw(table):
+    """Return the drawing commands for the person at this browser.
+
+    ``step.info["agent"]`` says to the drawing which agent this person plays.
+    """
+    me = table.agents[table.local_actor_id]
+    rewards, terminated, truncated, infos = table.result
+    info = dict(infos.get(me) or {{}})
+    info["agent"] = me
+    if _SCENE is not None:
+        info["scene"] = dict(_SCENE(table.env))
+    _last[:] = (float(rewards.get(me, 0.0)), terminated, truncated, info)
+    return _draw_frame(table.seen.get(me))
+'''
+
+
+def peers_for(agents: tuple[Any, ...]) -> str:
+    """Return the part of a browser program that several people need.
+
+    ``agents`` gives the agent of each person. It comes after the drawing part.
+    """
+    return _PEERS.format(agents=agents)
+
+
 def _below_source() -> str:
     """Return the part of MUG that draws a status line above a drawing."""
     names = ("_HUD_BACKGROUND", "_HUD_COLOR", "_HUD_FONT", "_DEFAULT_BAND")
@@ -523,5 +627,6 @@ __all__ = [
     "controls_for",
     "drawing_for",
     "factory_for",
+    "peers_for",
     "seating_for",
 ]

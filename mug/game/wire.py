@@ -22,18 +22,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, Protocol, cast
 
-from mug.game.mesh import EndPacket, HashPacket, InputPacket, PeerEngine
+from mug.game.mesh import Action, EndPacket, HashPacket, InputPacket, PeerEngine
 from mug.kernel import Digest
 
 _MAX_SAFE_INTEGER = 9_007_199_254_740_991
 _MAX_INPUT_HISTORY = 32
 _MAX_ACTOR_ID_LENGTH = 128
 _MAX_DATA_CHANNEL_MESSAGE_BYTES = 65_536
+_MAX_ACTION_VALUES = 64
 
 
 class PeerLink(Protocol):
@@ -83,12 +85,17 @@ def encode_ready(packet: ReadyPacket) -> dict[str, Any]:
 
 def encode_input(packet: InputPacket) -> dict[str, Any]:
     """Encode one input packet as a json-able wire message."""
-    return {
+    message: dict[str, Any] = {
         "kind": "input",
         "sender": packet.sender,
         "current_frame": packet.current_frame,
         "inputs": [[frame, action] for frame, action in packet.inputs],
     }
+    if packet.ahead:
+        message["ahead"] = packet.ahead
+    if packet.guess is not None:
+        message["guess"] = packet.guess
+    return message
 
 
 def encode_hash(packet: HashPacket) -> dict[str, Any]:
@@ -137,16 +144,51 @@ def _integer(value: Any, *, nonnegative: bool) -> int:
     return value
 
 
+def read_action(value: Any) -> Action:
+    """Return one action that another computer sent, or refuse it.
+
+    An action is a whole number, or a list or a dictionary of plain values: what a
+    ``controls`` function can make. The size is bounded, because each peer keeps
+    and sends it many times.
+    """
+    if not isinstance(value, list | dict):
+        return _integer(value, nonnegative=False)
+    held = 0
+    waiting: list[Any] = [cast("Any", value)]
+    while waiting:
+        one = waiting.pop()
+        held += 1
+        if held > _MAX_ACTION_VALUES:
+            raise ValueError("an action holds too many values")
+        if isinstance(one, dict):
+            names = cast("dict[Any, Any]", one)
+            if not all(isinstance(name, str) and len(name) <= 64 for name in names):
+                raise ValueError("an action names its parts with short texts")
+            waiting.extend(names.values())
+        elif isinstance(one, list):
+            waiting.extend(cast("list[Any]", one))
+        elif isinstance(one, float):
+            if not math.isfinite(one):
+                raise ValueError("a number in an action must be finite")
+        elif isinstance(one, str):
+            if len(one) > 64:
+                raise ValueError("a text in an action is too long")
+        elif one is not None and not isinstance(one, bool):
+            _integer(one, nonnegative=False)
+    return cast("Action", value)
+
+
 def _decode_input(message: Mapping[str, Any]) -> InputPacket:
     """Decode one bounded redundant-input packet."""
-    _closed_fields(message, {"kind", "sender", "current_frame", "inputs"})
+    optional = {"guess", "ahead"} & set(message)
+    _closed_fields(message, {"kind", "sender", "current_frame", "inputs"} | optional)
     raw = message.get("inputs")
     history: Sequence[object] = (
         cast("Sequence[object]", raw) if isinstance(raw, (list, tuple)) else ()
     )
     if not 1 <= len(history) <= _MAX_INPUT_HISTORY:
         raise ValueError("an input packet needs 1 to 32 history entries")
-    inputs: list[tuple[int, int]] = []
+    inputs: list[tuple[int, Action]] = []
     for item in history:
         pair: Sequence[object] = (
             cast("Sequence[object]", item) if isinstance(item, (list, tuple)) else ()
@@ -156,7 +198,7 @@ def _decode_input(message: Mapping[str, Any]) -> InputPacket:
         inputs.append(
             (
                 _integer(pair[0], nonnegative=True),
-                _integer(pair[1], nonnegative=False),
+                read_action(pair[1]),
             )
         )
     if any(left[0] >= right[0] for left, right in pairwise(inputs)):
@@ -165,6 +207,8 @@ def _decode_input(message: Mapping[str, Any]) -> InputPacket:
         sender=_sender(message),
         current_frame=_integer(message.get("current_frame"), nonnegative=True),
         inputs=tuple(inputs),
+        guess=read_action(message["guess"]) if "guess" in message else None,
+        ahead=_integer(message.get("ahead", 0), nonnegative=False),
     )
 
 
@@ -450,4 +494,5 @@ __all__ = [
     "encode_hash",
     "encode_input",
     "encode_ready",
+    "read_action",
 ]

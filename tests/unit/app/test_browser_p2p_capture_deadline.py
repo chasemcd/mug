@@ -62,12 +62,13 @@ def _verifier(payload_json: str) -> VerifiedCapture:
 
 
 def test_the_deadline_covers_the_episode_the_game_actually_plays() -> None:
-    """Twenty seconds of play is inside it, with the allowances around it."""
+    """Two times twenty seconds of play is inside it: the peers wait for a computer
+    that is too slow. The allowances are around it."""
     spec = _spec(fps=30, max_steps=600, countdown_seconds=3)
 
     assert episode_seconds(spec) == 20.0
     assert capture_timeout_for(spec) == (
-        RUNTIME_ALLOWANCE_SECONDS + 3 + 20.0 + CAPTURE_BUFFER_SECONDS
+        RUNTIME_ALLOWANCE_SECONDS + 3 + 2 * 20.0 + CAPTURE_BUFFER_SECONDS
     )
 
 
@@ -82,7 +83,7 @@ def test_a_longer_round_is_given_longer() -> None:
     long = _spec(fps=30, max_steps=18_000)
 
     assert episode_seconds(long) == 600.0
-    assert capture_timeout_for(long) - capture_timeout_for(short) == 580.0
+    assert capture_timeout_for(long) - capture_timeout_for(short) == 2 * 580.0
     assert capture_timeout_for(long) > episode_seconds(long)
     assert capture_timeout_for(short) < capture_timeout_for(long)
 

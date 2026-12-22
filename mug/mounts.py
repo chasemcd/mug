@@ -47,10 +47,12 @@ from mug.content.seats import (
 )
 from mug.content.study import Conversation, GameActivity, Study
 from mug.game.browser import BrowserGameSpec, BrowserPartner
+from mug.game.browser_mesh import BrowserMeshSpec
 from mug.game.browser_program import (
     BrowserRefused,
     controls_for,
     drawing_for,
+    peers_for,
     seating_for,
 )
 from mug.game.controllers import HeuristicController, OnnxController
@@ -154,12 +156,12 @@ def mount_kind(plays: GameActivity) -> MountKind:
 def mount_for(plays: GameActivity, *, derived_id: DeriveId) -> Mount:
     """Build the runtime one game activity runs.
 
-    A browser run of one person has no runtime in this process: the browser steps
-    the environment, with the program that ``browser_game_for`` writes. A browser
-    run of two or more people is not built from a named environment yet.
+    A browser run has no runtime in this process: the browser steps the
+    environment, with the program that ``browser_game_for`` writes for one person
+    and ``peer_game_for`` writes for several.
     """
     kind = mount_kind(plays)
-    if kind == "browser_game":
+    if kind in ("browser_game", "mesh_game"):
         return Mount(key=plays.key, kind=kind)
     if kind == "game":
         return Mount(key=plays.key, kind=kind, game=_solo(plays))
@@ -173,16 +175,10 @@ def mount_for(plays: GameActivity, *, derived_id: DeriveId) -> Mount:
         return Mount(
             key=plays.key, kind=kind, agent_game=_seated(plays, derived_id=derived_id)
         )
-    if kind == "turnbased_game":
-        return Mount(
-            key=plays.key,
-            kind=kind,
-            turnbased_game=_taking_turns(plays, derived_id=derived_id),
-        )
-    raise MountRefused(
-        f"the game {plays.key!r} seats {plays.people} people in their browsers, and "
-        "the platform cannot yet write the browser program for two or more people. "
-        "Run this activity on the server (take out client_side=True)."
+    return Mount(
+        key=plays.key,
+        kind=kind,
+        turnbased_game=_taking_turns(plays, derived_id=derived_id),
     )
 
 
@@ -194,10 +190,7 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
     """
     seating = ""
     partner = None
-    acting = ""
     try:
-        if plays.controls is not None:
-            acting = controls_for(plays.controls)
         if len(plays.found.agents) > 1:
             functions, network = _partners(plays)
             (person,) = [
@@ -207,33 +200,13 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
             ]
             seating = seating_for(person, functions, network and network[0])
             partner = network and _in_browser(plays, network[1])
-        drawing = drawing_for(
-            plays.render,
-            scene=plays.scene,
-            hud=plays.hud,
-            band=hud_band(plays.size)[1] if plays.hud is not None else 0.0,
-        )
+        drawing = _drawing(plays)
     except BrowserRefused as why:
         raise MountRefused(f"the game {plays.key!r}: {why}") from why
-    # What the browser installs: what the environment imports, and what the
-    # partners and the drawing import.
-    pins, local = pins_for(imported_roots(seating + drawing + acting))
-    # A package file of the study is not on PyPI: the browser gets the file. What
-    # the package depends on is still pinned to the versions of this server.
-    served = {_dist_of(one) for one in plays.packages}
-    kept = {*plays.found.requires, *pins}
-    if served:
-        pinned = with_dependencies_pinned(tuple(sorted(kept)))
-        kept = {one for one in pinned if _dist_of(one) not in served}
-    if local:
-        raise MountRefused(
-            f"the game {plays.key!r} runs in a browser, and its program imports "
-            f"{', '.join(local)}, which a browser cannot install."
-        )
     return BrowserGameSpec(
         channel_key=CHANNEL,
-        source_bundle=bundle_for(plays.env, plays.found) + seating + drawing + acting,
-        requires=tuple(sorted(kept)),
+        source_bundle=bundle_for(plays.env, plays.found) + seating + drawing,
+        requires=_requires(plays, seating + drawing),
         controls=plays.controls is not None,
         packages=tuple((package_asset(one), one) for one in plays.packages),
         action_bindings=dict(plays.bindings),
@@ -249,6 +222,82 @@ def browser_game_for(plays: GameActivity) -> BrowserGameSpec:
         countdown_seconds=0 if plays.start_button else 3,
         partner=partner or None,
     )
+
+
+def peer_game_for(plays: GameActivity) -> BrowserMeshSpec:
+    """Write the browser program of a game that several people play together.
+
+    Each browser plays the whole game, and the browsers send each other only the
+    actions. So the environment must give its whole state and take it back
+    (``get_state`` and ``set_state``), and play the same way in each browser.
+    """
+    people: list[Any] = []
+    for agent, seat in _written(plays).items():
+        if not isinstance(seat, Human):
+            # shortcut: people only; add bots here when a study needs them. Each
+            # browser must then make the same choice for a bot, also in a replay.
+            raise MountRefused(
+                f"the game {plays.key!r} runs in the browsers of {plays.people} "
+                f"people, and each agent must then be a Human. The agent {agent!r} "
+                "is not. Let the environment itself play that agent, or run the "
+                "game on the server (take out client_side=True)."
+            )
+        people.append(agent)
+    if not plays.found.restores:
+        raise MountRefused(
+            f"the game {plays.key!r} runs in the browsers of {plays.people} people, "
+            "and its environment has no get_state() and set_state(state). An action "
+            "of another person arrives late, so a browser must go back to an "
+            "earlier state and play the frames again. Add the two methods."
+        )
+    try:
+        program = _drawing(plays) + peers_for(tuple(people))
+    except BrowserRefused as why:
+        raise MountRefused(f"the game {plays.key!r}: {why}") from why
+    return BrowserMeshSpec(
+        channel_key=CHANNEL,
+        source_bundle=bundle_for(plays.env, plays.found) + program,
+        requires=_requires(plays, program),
+        controls=plays.controls is not None,
+        packages=tuple((package_asset(one), one) for one in plays.packages),
+        agents=tuple(seat_name(agent) for agent in people),
+        input_mode=HELD if plays.held else TAPPED,
+        action_bindings=dict(plays.bindings),
+        default_action=plays.idle_action,
+        fps=_fps(plays, REALTIME_FPS),
+        max_steps=plays.found.max_steps or 200,
+    )
+
+
+def _drawing(plays: GameActivity) -> str:
+    """Return the drawing and the controls parts of a browser program."""
+    drawing = drawing_for(
+        plays.render,
+        scene=plays.scene,
+        hud=plays.hud,
+        band=hud_band(plays.size)[1] if plays.hud is not None else 0.0,
+    )
+    return drawing + ("" if plays.controls is None else controls_for(plays.controls))
+
+
+def _requires(plays: GameActivity, program: str) -> tuple[str, ...]:
+    """Return the packages that a browser installs for this program."""
+    # What the browser installs: what the environment imports, and what the
+    # partners and the drawing import.
+    pins, local = pins_for(imported_roots(program))
+    # A package file of the study is not on PyPI: the browser gets the file. What
+    # the package depends on is still pinned to the versions of this server.
+    served = {_dist_of(one) for one in plays.packages}
+    kept = {*plays.found.requires, *pins}
+    if served:
+        pinned = with_dependencies_pinned(tuple(sorted(kept)))
+        kept = {one for one in pinned if _dist_of(one) not in served}
+    if local:
+        raise MountRefused(
+            f"the game {plays.key!r} runs in a browser, and its program imports "
+            f"{', '.join(local)}, which a browser cannot install."
+        )
+    return tuple(sorted(kept))
 
 
 def _dist_of(written: str) -> str:
@@ -587,4 +636,5 @@ __all__ = [
     "mount_for",
     "mount_kind",
     "mounts_for",
+    "peer_game_for",
 ]

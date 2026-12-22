@@ -151,7 +151,7 @@ from gymnasium import spaces
 
 class Look(gymnasium.Env):
     metadata = {"render_modes": [], "render_fps": 30}
-    max_steps = 120
+    max_steps = 240
 
     def __init__(self):
         self.action_space = spaces.Box(-1, 1, (1,))
@@ -188,6 +188,10 @@ def _wheel(folder: Path) -> str:
 def _triangle(folder: Path) -> str:
     """Write the smallest model file: one triangle that is all red."""
     corners = struct.pack("<9f", -1, 0, 0, 1, 0, 0, 0, 2, 0)
+    # The animation "hide" puts the triangle far below the ground and leaves it there.
+    moves = struct.pack("<2f6f", 0, 1, *(0, -50, 0) * 2)
+    data = corners + moves
+    number = {"componentType": 5126, "bufferView": 1}
     red = {
         "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1], "metallicFactor": 0}
     }
@@ -198,8 +202,20 @@ def _triangle(folder: Path) -> str:
         "nodes": [{"mesh": 0}],
         "materials": [{**red, "doubleSided": True}],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
-        "buffers": [{"byteLength": len(corners)}],
-        "bufferViews": [{"buffer": 0, "byteLength": len(corners)}],
+        "animations": [
+            {
+                "name": "hide",
+                "samplers": [{"input": 1, "output": 2}],
+                "channels": [
+                    {"sampler": 0, "target": {"node": 0, "path": "translation"}}
+                ],
+            }
+        ],
+        "buffers": [{"byteLength": len(data)}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": len(corners)},
+            {"buffer": 0, "byteOffset": len(corners), "byteLength": len(moves)},
+        ],
         "accessors": [
             {
                 "bufferView": 0,
@@ -208,13 +224,15 @@ def _triangle(folder: Path) -> str:
                 "type": "VEC3",
                 "min": [-1, 0, 0],
                 "max": [1, 2, 0],
-            }
+            },
+            {**number, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {**number, "byteOffset": 8, "count": 2, "type": "VEC3"},
         ],
     }
     text = json.dumps(told).encode()
     text += b" " * (-len(text) % 4)
     body = struct.pack("<II", len(text), 0x4E4F534A) + text
-    body += struct.pack("<II", len(corners), 0x004E4942) + corners
+    body += struct.pack("<II", len(data), 0x004E4942) + data
     path = folder / "triangle.glb"
     path.write_bytes(struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body)
     return str(path)
@@ -227,7 +245,14 @@ def look_controls(keys: Any, mouse: Any) -> list[float]:
 def look_render(surface: Any, step: Any) -> None:
     surface.sky("#0000ff")
     surface.daylight("day", strength=3)
-    surface.model("shape", "triangle", at=(3, 0, 0), yaw=1.5707963)
+    # After one and a half seconds the model plays its animation.
+    surface.model(
+        "shape",
+        "triangle",
+        at=(3, 0, 0),
+        yaw=1.5707963,
+        animation="hide" if step.observation[0] > 90 else None,
+    )
     surface.eyes(at=(0, 0, 1), yaw=0)
 
 
@@ -256,12 +281,19 @@ def test_a_package_file_and_a_model_file_of_the_study_reach_the_browser(
     with serving(study, store=store) as address:
         screen.goto(address)
         screen.get_by_role("button", name="Play").click(timeout=120_000)
-        time.sleep(2)
+        time.sleep(1)
         colors = _colors(screen)
+        time.sleep(4)
+        later = _colors(screen)
         screen.get_by_text("The end.").wait_for(timeout=60_000)
         episode = _episode(store)
     sys.modules.pop("mug_tinylook", None)
-    red = sum(n for (r, g, b), n in colors.items() if r > 150 and g < 60 and b < 60)
+
+    def reds(seen: dict[tuple[int, ...], int]) -> int:
+        return sum(n for (r, g, b), n in seen.items() if r > 150 and g < 60 and b < 60)
+
+    red = reds(colors)
     blue = sum(n for (r, g, b), n in colors.items() if b > 200 and r < 60)
     assert red > 2_000 and blue > 2_000
+    assert reds(later) == 0  # the animation took the model out of the picture
     assert episode["verification"] == "deterministic"

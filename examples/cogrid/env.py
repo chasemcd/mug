@@ -14,10 +14,8 @@ What is left here is the three things only this study can say:
   observation does not carry: the counters, the pots, and where each chef is;
 - ``render`` and ``kitchen_hud`` -- the drawing and the status line that read it.
 
-A game for one person that runs in a browser uses the same four things: MUG
-writes the browser program from them (``client_side=True``). ``overcooked_mesh()``
-is still a written program, because MUG does not write the program for two
-people in two browsers yet.
+A game that runs in a browser, for one person or for two, uses the same four things:
+MUG writes the browser program from them (``client_side=True``).
 
 The ``cogrid`` package is not a dependency of this repository. An environment is
 the study's own choice, so this module says what is missing rather than failing
@@ -31,7 +29,6 @@ from __future__ import annotations
 import functools
 from typing import Any, cast
 
-from mug.game.browser_mesh import BrowserMeshSpec
 from mug.game.env import StepResult
 from mug.game.surface import Surface
 
@@ -358,12 +355,15 @@ def _place(pos: list[int], cols: int, rows: int) -> tuple[float, float]:
     return column / cols, row / rows
 
 
-def draw_kitchen(surface: Surface, scene: dict[str, Any]) -> None:
+def draw_kitchen(surface: Surface, scene: dict[str, Any], me: int = CHEF_ONE) -> None:
     """Draw one frame of the kitchen: the room, then what is in it, then the chefs.
 
     The room is persistent, so it is sent once and then travels as a delta. Every
     movable thing is drawn afresh each frame, which is what an object that can be
     picked up, put down, or eaten needs.
+
+    The chef ``me`` has the blue hat. So two people in two browsers each see their own
+    chef in blue, and the same instructions are true for both.
     """
     cols, rows = int(scene["cols"]), int(scene["rows"])
     width, height = 1.0 / cols, 1.0 / rows
@@ -409,7 +409,7 @@ def draw_kitchen(surface: Surface, scene: dict[str, Any]) -> None:
             y=y,
             w=width,
             h=height,
-            frame=f"{facing}-{_HAT[index]}hat.png",
+            frame=f"{facing}-{_HAT[int(index != me)]}hat.png",
             object_id=f"chef-{index}-hat",
             tween_duration=75,
             depth=2,
@@ -470,7 +470,9 @@ def render(surface: Surface, state: StepResult) -> None:
     """Draw one frame of the kitchen from the scene the environment recorded."""
     scene = state.info.get("scene")
     if isinstance(scene, dict):
-        draw_kitchen(surface, cast("dict[str, Any]", scene))
+        # Only a game in two browsers names the person who looks at the picture.
+        me = int(state.info.get("agent", CHEF_ONE))
+        draw_kitchen(surface, cast("dict[str, Any]", scene), me=me)
 
 
 def _grid_of(layout: str) -> tuple[int, int]:
@@ -479,179 +481,6 @@ def _grid_of(layout: str) -> tuple[int, int]:
         if name == layout:
             return cols, rows
     raise ValueError(f"{layout!r} is not a layout this example ships")
-
-
-# The Python both browsers run for the two-person kitchen. Each peer installs
-# CoGrid and builds its own replica of the same kitchen, so the environment travels
-# to the browsers rather than the frames travelling back from a server.
-#
-# The bundle registers the environment itself. Nothing the server did is in scope
-# here: this source is all a browser gets.
-_MESH_BUNDLE = '''
-import functools
-
-from cogrid.cogrid_env import CoGridEnv
-from cogrid.envs import registry
-from cogrid.envs.overcooked.agent import OvercookedAgent
-from cogrid.envs.overcooked.rewards import DeliveryReward
-
-# CoGrid numbers its agents, so the two seats are 0 and 1.
-SEATS = (0, 1)
-
-CONFIG = {
-    "name": "overcooked",
-    "num_agents": 2,
-    "action_set": "cardinal_actions",
-    "features": ["agent_dir", "overcooked_inventory", "agent_position"],
-    "rewards": [DeliveryReward(coefficient=1.0, common_reward=True)],
-    "grid": {"layout": "overcooked_" + LAYOUT + "_v0"},
-    "scope": "overcooked",
-    "max_steps": MAX_STEPS,
-    "pickupable_types": ["onion", "onion_soup", "plate", "tomato", "tomato_soup"],
-}
-
-# What each kind of square is painted, so the kitchen is legible without the
-# sprite sheets a server-drawn study serves.
-TERRAIN = {
-    "Counter": "#8b6b3f",
-    "Wall": "#8b6b3f",
-    "Pot": "#3b3b3b",
-    "DeliveryZone": "#9aa0a6",
-    "OnionStack": "#d9a441",
-    "PlateStack": "#f2f2f2",
-}
-CHEFS = ["#2d6cdf", "#2ddf6c"]
-
-
-def build():
-    """Register and build one replica of the kitchen this study runs."""
-    identifier = "Overcooked-" + LAYOUT + "-mesh"
-    registry.register(
-        environment_id=identifier,
-        env_class=functools.partial(
-            CoGridEnv, config=CONFIG, agent_class=OvercookedAgent
-        ),
-    )
-    return registry.make(identifier)
-
-
-class Kitchen:
-    """Two people, one kitchen. Both replicas step this from the same inputs."""
-
-    def __init__(self, peer_actor_ids, seed):
-        self.peers = tuple(sorted(peer_actor_ids))
-        self.seat_of = {peer: SEATS[index] for index, peer in enumerate(self.peers)}
-        self.env = build()
-        self.env.reset(seed=seed)
-        self.frame = 0
-        self.delivered = 0
-
-    def step(self, actions):
-        self.frame += 1
-        moves = {self.seat_of[peer]: int(actions[peer]) for peer in self.peers}
-        _obs, rewards, _term, _trunc, _info = self.env.step(moves)
-        got = sum(rewards.values()) if isinstance(rewards, dict) else float(rewards)
-        if got > 0:
-            self.delivered += 1
-        return (self.observation(), rewards, False, False, None)
-
-    def observation(self):
-        # CoGrid writes its stepped state back onto the grid objects only when it
-        # is asked to draw, so a replica that read the grid would show the opening
-        # frame for the whole game.
-        self.env._sync_objects_from_state()
-        return {
-            "frame": self.frame,
-            "delivered": self.delivered,
-            "tiles": [
-                [type(item).__name__, int(item.pos[0]), int(item.pos[1])]
-                for item in self.env.grid.grid
-                if item is not None and type(item).__name__ in TERRAIN
-            ],
-            "chefs": [
-                [int(chef.pos[0]), int(chef.pos[1]), int(chef.dir)]
-                for chef in self.env.grid.grid_agents.values()
-            ],
-        }
-
-
-def make_replica(peer_actor_ids, seed):
-    """Build one replica for the frozen peer set and shared seed."""
-    return Kitchen(peer_actor_ids, seed)
-
-
-def square(name, colour, row, col, inset):
-    """Return one grid square as a surface command."""
-    return {
-        "op": "rect", "id": name, "relative": True, "color": colour,
-        "x": col / COLS + inset, "y": row / ROWS + inset,
-        "w": 1.0 / COLS - inset * 2, "h": 1.0 / ROWS - inset * 2,
-    }
-
-
-def draw(replica):
-    """Return the surface commands for the replica's current state."""
-    observed = replica.observation()
-    commands = [
-        {"op": "rect", "id": "floor", "relative": True, "color": "#e6b453",
-         "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
-    ]
-    for index, tile in enumerate(observed["tiles"]):
-        kind, row, col = tile
-        commands.append(square("tile-" + str(index), TERRAIN[kind], row, col, 0.0))
-    for index, chef in enumerate(observed["chefs"]):
-        commands.append(
-            square("chef-" + str(index), CHEFS[index % len(CHEFS)],
-                   chef[0], chef[1], 0.02)
-        )
-    # The status line. In browser execution the study owns the whole drawing, so
-    # the two people running this kitchen between them draw the same band the
-    # server draws for a study it steps.
-    left = max(0, MAX_STEPS - observed["frame"]) / 30.0
-    commands.append({
-        "op": "rect", "id": "hud-band", "relative": True, "color": "#101418",
-        "x": 0.0, "y": 0.0, "w": 1.0, "h": 0.085, "depth": 100,
-    })
-    commands.append({
-        "op": "text", "id": "hud-text", "relative": True, "color": "#f5f7fa",
-        "text": "Dishes delivered: %03d     Time left: %.1fs" % (
-            observed["delivered"], left
-        ),
-        "font_size": 15, "x": 0.015, "y": 0.061, "depth": 101,
-    })
-    return commands
-'''
-
-
-# The Python one browser runs for the human-AI kitchen. The environment steps in
-# the participant's own browser and the exported partner is scored beside it by
-# the browser's own inference runtime, so a whole human-AI study runs with no
-# server in the loop.
-#
-# The drawing is here rather than shared with the server path because this source
-# is *all* a browser gets: nothing this repository imports is in scope. What could
-# drift -- which sprite each thing is painted with, and which frame of which sheet
-# that is -- is injected into the header from this module's own maps, so those
-# decisions still have one source.
-def overcooked_mesh(
-    *, layout: str = "cramped_room", max_steps: int = 1350
-) -> BrowserMeshSpec:
-    """Return the two-person browser kitchen: one layout, two replicas, no server."""
-    cols, rows = _grid_of(layout)
-    header = (
-        f'LAYOUT = "{layout}"\nMAX_STEPS = {max_steps}\nCOLS = {cols}\nROWS = {rows}\n'
-    )
-    return BrowserMeshSpec(
-        channel_key="overcooked",
-        source_bundle=header + _MESH_BUNDLE,
-        requires=(COGRID, "numpy"),
-        action_bindings=dict(ACTION_BINDINGS),
-        default_action=NOOP,
-        fps=30,
-        max_steps=max_steps,
-        input_delay=3,
-        snapshot_interval=10,
-    )
 
 
 __all__ = [
@@ -670,7 +499,6 @@ __all__ = [
     "kitchen_size",
     "make_kitchen",
     "overcooked_kitchen",
-    "overcooked_mesh",
     "overcooked_scene",
     "render",
 ]

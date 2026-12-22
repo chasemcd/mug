@@ -13,6 +13,7 @@
  */
 const THREE_URL = '/static/vendor/three/three.module.min.js';
 const GLTF_URL = '/static/vendor/three/addons/loaders/GLTFLoader.js';
+const COPY_URL = '/static/vendor/three/addons/utils/SkeletonUtils.js';
 const SOLID_OPS = new Set([
     'box', 'sphere', 'capsule', 'disc', 'beam', 'label', 'model',
     'sun', 'lamp', 'daylight', 'sky', 'eyes',
@@ -22,9 +23,8 @@ const LIGHTS = new Set(['sun', 'lamp', 'daylight']);
 export function isSolid(command) {
     return SOLID_OPS.has(command.op);
 }
-// shortcut: one sun lights a square of this half-width around the middle of the
-// world with shadows; make it follow the camera when a map is larger.
-const SHADOW_REACH = 20;
+/** How long one animation of a model takes to change into the next, in seconds. */
+const BLEND_SECONDS = 0.15;
 export class Scene3D {
     constructor(flat, addressOf, onTrouble) {
         var _a;
@@ -37,6 +37,7 @@ export class Scene3D {
         this.gl = null;
         this.scene = null;
         this.camera = null;
+        this.painted = 0;
         this.made = new Map();
         this.models = new Map();
         this.view = document.createElement('canvas');
@@ -84,7 +85,7 @@ export class Scene3D {
         this.camera.aspect = flat.width / Math.max(1, flat.height);
     }
     paint() {
-        var _a, _b;
+        var _a, _b, _c;
         const three = this.three;
         this.fit();
         // With no light, each shape has its plain colour and no shading.
@@ -120,6 +121,12 @@ export class Scene3D {
                 this.made.delete(id);
             }
         }
+        const now = performance.now();
+        // A tab that was hidden does not play its animations in one jump.
+        const passed = Math.min(0.1, (now - this.painted) / 1000);
+        this.painted = now;
+        for (const { object } of this.made.values())
+            (_c = object.userData.mixer) === null || _c === void 0 ? void 0 : _c.update(passed);
         this.camera.updateProjectionMatrix();
         this.gl.render(this.scene, this.camera);
     }
@@ -167,7 +174,7 @@ export class Scene3D {
     }
     // Build the object of one command. Its place is set after, on each frame.
     build(command, lit) {
-        var _a, _b, _c, _d, _e, _f, _g, _h, _j;
+        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
         const three = this.three;
         const radius = (_a = command.radius) !== null && _a !== void 0 ? _a : 0.5;
         const height = (_b = command.height) !== null && _b !== void 0 ? _b : 1;
@@ -180,7 +187,8 @@ export class Scene3D {
                 return this.mesh(geometry, command, lit);
             }
             case 'sphere':
-                return this.mesh(new three.SphereGeometry(radius, 24, 16), command, lit);
+                // Its radius is set in `place`, so a ball that grows is not built again.
+                return this.mesh(new three.SphereGeometry(1, 24, 16), command, lit);
             case 'capsule': {
                 const middle = Math.max(0, height - 2 * radius);
                 const geometry = new three.CapsuleGeometry(radius, middle, 6, 16)
@@ -209,32 +217,39 @@ export class Scene3D {
                 const light = new three.DirectionalLight((_d = command.color) !== null && _d !== void 0 ? _d : '#ffffff', (_e = command.strength) !== null && _e !== void 0 ? _e : 1);
                 light.castShadow = Boolean(command.shadows);
                 light.shadow.mapSize.set(2048, 2048);
+                const reach = (_f = command.reach) !== null && _f !== void 0 ? _f : 20;
                 const box = light.shadow.camera;
-                box.left = box.bottom = -SHADOW_REACH;
-                box.right = box.top = SHADOW_REACH;
-                box.far = 4 * SHADOW_REACH;
+                box.left = box.bottom = -reach;
+                box.right = box.top = reach;
+                box.far = 4 * reach;
                 light.shadow.bias = -0.0005;
+                light.shadow.normalBias = reach / 1000;
                 const group = new three.Group();
                 group.add(light, light.target);
                 return group;
             }
             case 'lamp':
-                return new three.PointLight((_f = command.color) !== null && _f !== void 0 ? _f : '#ffffff', (_g = command.strength) !== null && _g !== void 0 ? _g : 1, radius, 1);
+                return new three.PointLight((_g = command.color) !== null && _g !== void 0 ? _g : '#ffffff', (_h = command.strength) !== null && _h !== void 0 ? _h : 1, radius, 1);
             case 'daylight':
-                return new three.AmbientLight((_h = command.color) !== null && _h !== void 0 ? _h : '#ffffff', (_j = command.strength) !== null && _j !== void 0 ? _j : 0.5);
+                return new three.AmbientLight((_j = command.color) !== null && _j !== void 0 ? _j : '#ffffff', (_k = command.strength) !== null && _k !== void 0 ? _k : 0.5);
             default:
                 return new three.Group();
         }
     }
     place(object, command) {
-        var _a, _b;
+        var _a, _b, _c, _d, _e, _f, _g;
         const three = this.three;
         const [x, y, z] = (_a = command.at) !== null && _a !== void 0 ? _a : [0, 0, 0];
         if (command.op === 'sun') {
             // `at` is the direction in which the light goes. The light is far away
-            // on the other side, and it points at the middle of the world.
+            // on the other side, and it points at the eyes. It follows them in large
+            // steps, because the edges of the shadows shake when it moves.
+            const reach = (_b = command.reach) !== null && _b !== void 0 ? _b : 20;
+            const eyes = (_d = (_c = this.latest.find((one) => one.op === 'eyes')) === null || _c === void 0 ? void 0 : _c.at) !== null && _d !== void 0 ? _d : [0, 0, 0];
+            const step = reach / 5;
+            object.position.set(...eyes.map((one) => Math.round(one / step) * step));
             const toward = new three.Vector3(x, y, z).normalize();
-            object.children[0].position.copy(toward.multiplyScalar(-2 * SHADOW_REACH));
+            object.children[0].position.copy(toward.multiplyScalar(-2 * reach));
             return;
         }
         object.position.set(x, y, z);
@@ -245,9 +260,36 @@ export class Scene3D {
             object.quaternion.setFromUnitVectors(new three.Vector3(0, 0, 1), along.divideScalar(length));
             return;
         }
+        if (command.op === 'sphere')
+            object.scale.setScalar((_e = command.radius) !== null && _e !== void 0 ? _e : 0.5);
         if (command.op === 'box' || command.op === 'model') {
-            object.rotation.z = (_b = command.yaw) !== null && _b !== void 0 ? _b : 0;
+            object.rotation.set(0, -((_f = command.pitch) !== null && _f !== void 0 ? _f : 0), (_g = command.yaw) !== null && _g !== void 0 ? _g : 0, 'ZYX');
         }
+        if (command.op === 'model')
+            this.animate(object, command);
+    }
+    // Play the animation that the command names. The one before it fades out.
+    animate(object, command) {
+        var _a, _b, _c;
+        const { mixer, clips, playing } = object.userData;
+        if (!mixer)
+            return;
+        const name = command.animation;
+        if ((playing === null || playing === void 0 ? void 0 : playing.name) !== name) {
+            const clip = clips.find((one) => one.name === name);
+            if (name !== undefined && !clip && !object.userData.warned) {
+                object.userData.warned = true;
+                console.warn('the model ' + command.name + ' has no animation named ' + name);
+            }
+            const action = clip ? mixer.clipAction(clip).reset().play() : null;
+            if (playing === null || playing === void 0 ? void 0 : playing.action) {
+                if (action)
+                    action.fadeIn(BLEND_SECONDS);
+                playing.action.fadeOut(BLEND_SECONDS);
+            }
+            object.userData.playing = { name, action };
+        }
+        (_b = (_a = object.userData.playing) === null || _a === void 0 ? void 0 : _a.action) === null || _b === void 0 ? void 0 : _b.setEffectiveTimeScale((_c = command.speed) !== null && _c !== void 0 ? _c : 1);
     }
     // Text on a picture that turns to the camera.
     words(command) {
@@ -282,19 +324,33 @@ export class Scene3D {
         }
         let loaded = this.models.get(name);
         if (loaded === undefined) {
-            loaded = import(/* @vite-ignore */ GLTF_URL).then((module) => new module.GLTFLoader().loadAsync(address));
+            loaded = Promise.all([
+                import(/* @vite-ignore */ GLTF_URL),
+                import(/* @vite-ignore */ COPY_URL),
+            ]).then(async ([loader, copier]) => {
+                const file = await new loader.GLTFLoader().loadAsync(address);
+                // A plain copy of a model with a skeleton moves the first one's bones.
+                return { copy: () => copier.clone(file.scene), clips: file.animations };
+            });
             this.models.set(name, loaded);
         }
         void loaded.then((file) => {
             var _a;
-            const copy = file.scene.clone(true);
+            const copy = file.copy();
             // A model file has its height on the y axis. Here height is z.
             copy.rotation.x = Math.PI / 2;
             copy.scale.setScalar((_a = command.scale) !== null && _a !== void 0 ? _a : 1);
             copy.traverse((part) => {
+                var _a;
                 part.castShadow = part.receiveShadow = true;
+                // A texture on the ground stays sharp when it is seen from the side.
+                if ((_a = part.material) === null || _a === void 0 ? void 0 : _a.map)
+                    part.material.map.anisotropy = 8;
             });
             group.add(copy);
+            if (file.clips.length > 0) {
+                group.userData = { mixer: new three.AnimationMixer(copy), clips: file.clips };
+            }
         }, (why) => console.warn('the model ' + name + ' could not be loaded: ' + String(why)));
         return group;
     }
@@ -302,9 +358,10 @@ export class Scene3D {
 // What makes an object a different object: when this text changes, the object
 // is built again. A place or a direction is not in it.
 function shapeOf(command, lit) {
+    const radius = command.op === 'sphere' ? null : command.radius;
     return JSON.stringify([
-        command.op, command.sides, command.radius, command.height, command.color,
+        command.op, command.sides, radius, command.height, command.color,
         command.alpha, command.glow, command.text, command.name, command.scale,
-        command.strength, command.shadows, lit,
+        command.strength, command.shadows, command.reach, lit,
     ]);
 }
