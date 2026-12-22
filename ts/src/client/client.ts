@@ -176,6 +176,7 @@ export class ParticipantClient {
   // The mouse of a game with a `controls` function, and how to give it back.
   private readonly mouse: MouseState = stillMouse();
   private dropMouse: (() => void) | null = null;
+  private lockMouse: (() => void) | null = null;
   // The two panes of a composed activity, or null when the activity is one screen.
   private panes: Panes | null = null;
   private inputMode: 'server' | 'browser' = 'server';
@@ -229,12 +230,15 @@ export class ParticipantClient {
   }
 
   // Take the mouse for the game: the pointer goes away when the participant
-  // clicks the picture, and its movement is added up for each frame.
+  // clicks "Play" or the picture, and its movement is added up for each frame.
   private takeMouse(canvas: HTMLCanvasElement): void {
     const mouse = this.mouse;
     const ours = (): boolean => document.pointerLockElement === canvas;
     const lock = (): void => {
-      if (!ours()) void canvas.requestPointerLock();
+      if (ours()) return;
+      // The browser can refuse, for example just after Esc. Then a click on the
+      // picture tries again. An older browser returns no promise.
+      Promise.resolve(canvas.requestPointerLock()).catch(released);
     };
     const move = (event: MouseEvent): void => {
       if (!ours()) return;
@@ -256,6 +260,7 @@ export class ParticipantClient {
       this.report(ours() ? 'playing...' : 'click the game to use the mouse', true);
     };
     const noMenu = (event: Event): void => event.preventDefault();
+    this.lockMouse = lock;
     canvas.addEventListener('click', lock);
     canvas.addEventListener('contextmenu', noMenu);
     document.addEventListener('mousemove', move);
@@ -270,6 +275,7 @@ export class ParticipantClient {
       document.removeEventListener('mousedown', button);
       document.removeEventListener('mouseup', button);
       document.removeEventListener('pointerlockchange', released);
+      this.lockMouse = null;
       if (ours()) document.exitPointerLock();
       Object.assign(mouse, stillMouse());
     };
@@ -849,7 +855,15 @@ export class ParticipantClient {
     cover.appendChild(play);
     play.focus();
     return new Promise((resolve) => {
-      play.addEventListener('click', () => resolve(), { once: true });
+      play.addEventListener(
+        'click',
+        () => {
+          // A browser gives the mouse only in answer to a click, so ask now.
+          this.lockMouse?.();
+          resolve();
+        },
+        { once: true },
+      );
     });
   }
 

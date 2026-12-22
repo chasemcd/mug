@@ -567,6 +567,8 @@ export async function playBrowserEpisode(
   await drawFrame(0, true);
 
   await screenFrame(performance.now());
+  // What the mouse did before the first frame is not a part of the game.
+  readMouse(mouse);
   let due = performance.now();
   while (frame < manifest.max_steps) {
     // With a `controls` function, Python makes the action and keeps it; the

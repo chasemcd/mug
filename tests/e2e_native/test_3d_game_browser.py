@@ -113,11 +113,11 @@ def test_the_mouse_turns_shoots_and_the_run_verifies(screen: Page) -> None:
     with serving(study, store=store) as address:
         screen.goto(address)
         screen.get_by_role("button", name="Play").click(timeout=120_000)
+        # The click on "Play" gives the game the mouse. No second click is needed.
+        screen.wait_for_function("document.pointerLockElement !== null")
         time.sleep(1)
         # A lit and shadowed world has many colours. A blank picture has few.
         assert len(_colors(screen)) > 200
-        screen.locator("canvas.canvas").click(position={"x": 480, "y": 270})
-        screen.wait_for_function("document.pointerLockElement !== null")
         screen.keyboard.press("Shift+W", delay=200)
         time.sleep(0.3)
         # Chromium with no window reports false movement for a locked mouse, so

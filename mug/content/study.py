@@ -446,8 +446,8 @@ def Game(
         moved since the last frame. ``mouse.left`` and ``mouse.right`` are true
         while the button is down, and for one frame after a quick click. The
         action is a number, a list, or a dictionary of plain values. The game
-        takes the mouse when the participant clicks on it. The game must have
-        ``client_side=True``.
+        takes the mouse when the participant clicks on it, or on "Play".
+        The game must have ``client_side=True``.
     ``fps``
         The number of frames in one second. Without it, the ``render_fps`` of the
         environment is used.
