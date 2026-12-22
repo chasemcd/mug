@@ -81,6 +81,9 @@ def footsies() -> Any:
         to_win = 3  # rounds: the first fighter to win three wins the match
         most_rounds = 5  # a round with no knock-out has no winner
         max_steps = most_rounds * (ready + 3600 + hold)  # a round: one minute
+        # The frame skip and the action delay of a fighter, in frames. A fighter
+        # that is not here acts on each frame with no delay, as a person does.
+        slow: ClassVar[dict[str, tuple[int, int]]] = {"p2": (4, 8)}
 
         def __init__(self) -> None:
             self.game: Any = footsiesgym.make(
@@ -98,6 +101,7 @@ def footsies() -> Any:
             self.wins = {"p1": 0, "p2": 0}
             self.seen: Any = {}
             self.state: Any = {}
+            self.chosen: dict[str, list[int]] = {}
 
         def observation_space(self, agent: Any) -> Any:
             return self.game.observation_space(agent)
@@ -115,6 +119,7 @@ def footsies() -> Any:
         def start_round(self) -> None:
             self.round_from, self.over_at = self.frame, None
             self.rounds += 1
+            self.chosen = {agent: [] for agent in self.slow}
             self.seen, infos = self.game.reset(seed=self.seed)
             self.state = dict(infos["p1"])
 
@@ -129,6 +134,7 @@ def footsies() -> Any:
                 "seen": self.seen,
                 "state": dict(self.state),
                 "wins": dict(self.wins),
+                "chosen": {agent: list(told) for agent, told in self.chosen.items()},
                 "counts": (self.frame, self.round_from, self.rounds, self.over_at),
                 "seed": self.seed,
             }
@@ -139,6 +145,7 @@ def footsies() -> Any:
             self.game.agents = list(state["fighting"])
             self.seen, self.state = dict(state["seen"]), dict(state["state"])
             self.wins, self.seed = dict(state["wins"]), state["seed"]
+            self.chosen = {agent: list(told) for agent, told in state["chosen"].items()}
             self.frame, self.round_from, self.rounds, self.over_at = state["counts"]
 
         def infos(self) -> Any:
@@ -161,6 +168,21 @@ def footsies() -> Any:
             )
             return {agent: state for agent in self.possible_agents}
 
+        def paced(self, actions: Any, into: int) -> Any:
+            """Give the actions that the fighters do on frame ``into`` of a fight.
+
+            A slow fighter chooses on each ``skip``-th frame. The choice starts
+            ``delay`` frames later and stays for ``skip`` frames. Before its first
+            choice starts, the fighter does nothing.
+            """
+            done = dict(actions)
+            for agent, (skip, delay) in self.slow.items():
+                if into % skip == 0:
+                    self.chosen[agent].append(int(actions[agent]))
+                at = (into - delay) // skip
+                done[agent] = self.chosen[agent][at] if at >= 0 else 0
+            return done
+
         def step(self, actions: Any) -> Any:
             self.frame += 1
             no_reward = dict.fromkeys(self.possible_agents, 0.0)
@@ -168,7 +190,9 @@ def footsies() -> Any:
             if self.frame - self.round_from <= self.ready:
                 return self.seen, no_reward, no, no, self.infos()
             if self.over_at is None:
-                self.seen, rewards, ended, cut, infos = self.game.step(actions)
+                into = self.frame - self.round_from - self.ready - 1
+                acted = self.paced(actions, into)
+                self.seen, rewards, ended, cut, infos = self.game.step(acted)
                 self.state = dict(infos["p1"])
                 if ended["p1"] or cut["p1"]:
                     self.over_at = self.frame
@@ -198,7 +222,7 @@ def footsies() -> Any:
 
 
 def random_fighter(observation: Any) -> int:
-    """Play the opponent: one of the six actions, by chance, on each frame."""
+    """Play the opponent: one of the six actions, by chance."""
     return random.randrange(6)
 
 

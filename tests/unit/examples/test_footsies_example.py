@@ -167,3 +167,11 @@ def test_two_keys_held_together_are_one_action() -> None:
         {"keys": ["ArrowLeft", " "], "action": 4},
         {"keys": ["ArrowRight", " "], "action": 5},
     ]
+
+
+def test_the_opponent_acts_on_each_fourth_frame_and_eight_frames_late() -> None:
+    env = footsies()
+    env.reset(seed=0)
+    did = [env.paced({"p1": 3, "p2": into + 1}, into) for into in range(16)]
+    assert [one["p1"] for one in did] == [3] * 16
+    assert [one["p2"] for one in did] == [0] * 8 + [1] * 4 + [5] * 4
