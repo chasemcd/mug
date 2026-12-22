@@ -1438,17 +1438,27 @@ def gateway_secret_from_env() -> bytes | None:
     return secret.encode("utf-8") if secret else None
 
 
+_STUN_URLS = "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302"
+
+
 def ice_from_env() -> IceServerConfig:
     """Return the servers that help two browsers find each other.
 
-    Browsers on one network find each other alone. Over the internet they need a
-    STUN server, and a TURN server when a firewall lets no direct connection
-    through. ``MUG_STUN_URLS`` and ``MUG_TURN_URLS`` name them, with a comma between
+    A STUN server tells a browser its own public address. The browsers need it over
+    the internet, and also on one computer when its network settings hide the local
+    names of the browsers. The public servers of Google are the default. They see
+    the network address of each participant, and nothing of the study. An empty
+    ``MUG_STUN_URLS`` uses none.
+
+    A firewall that lets no direct connection through needs a TURN server too.
+    ``MUG_STUN_URLS`` and ``MUG_TURN_URLS`` name the servers, with a comma between
     two addresses, and ``MUG_TURN_SECRET`` is the secret of the TURN server.
     """
     named = [
-        tuple(one.strip() for one in os.environ.get(name, "").split(",") if one.strip())
-        for name in ("MUG_STUN_URLS", "MUG_TURN_URLS")
+        tuple(
+            one.strip() for one in os.environ.get(name, usual).split(",") if one.strip()
+        )
+        for name, usual in (("MUG_STUN_URLS", _STUN_URLS), ("MUG_TURN_URLS", ""))
     ]
     secret = os.environ.get("MUG_TURN_SECRET")
     return IceServerConfig(

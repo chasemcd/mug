@@ -42,8 +42,9 @@ again (rollback, as in GGPO). For this, `Duel` gives its whole state and takes i
   delay of the connection.
 - The server gets the match in parts of 5 seconds while the two play, so it has most of
   a match that somebody leaves.
-- Two people on different networks can need a STUN or a TURN server. Set `MUG_STUN_URLS`,
-  and `MUG_TURN_URLS` with `MUG_TURN_SECRET`. On one network nothing is necessary.
+- The two browsers find each other with the public STUN servers of Google, or with those
+  in `MUG_STUN_URLS`. Behind a strict firewall they need a TURN server too: set
+  `MUG_TURN_URLS` and `MUG_TURN_SECRET`.
 
 ## What is not done
 

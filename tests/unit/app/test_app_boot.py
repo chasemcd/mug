@@ -9,9 +9,10 @@ surface is composed in (an unknown command still routes to the edge's safe 404).
 from __future__ import annotations
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
-from mug.app import build_demo_app
+from mug.app import build_demo_app, ice_from_env
 from mug.gateway import Gateway
 from mug.storage import InMemoryStore
 
@@ -80,3 +81,16 @@ def test_edge_command_surface_is_composed_in() -> None:
     )
     assert response.status_code == 404
     assert response.json()["code"] == "resource.not_found"
+
+
+def test_two_browsers_get_a_stun_server_unless_the_study_wants_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without one, two windows on one Mac do not always find each other."""
+    monkeypatch.delenv("MUG_STUN_URLS", raising=False)
+    assert ice_from_env().stun_urls[0] == "stun:stun.l.google.com:19302"
+
+    monkeypatch.setenv("MUG_STUN_URLS", "stun:mine.example:3478, ")
+    assert ice_from_env().stun_urls == ("stun:mine.example:3478",)
+    monkeypatch.setenv("MUG_STUN_URLS", "")
+    assert ice_from_env().stun_urls == ()
