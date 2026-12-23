@@ -90,27 +90,30 @@ def test_a_person_on_the_plate_of_a_point_takes_it(match: Any) -> None:
         assert points[number, 1] == 0 and points[number, 2] > 0
 
 
-@pytest.mark.parametrize("game", ["arena", "spike"])
-def test_two_people_play_one_match_with_late_messages(game: str) -> None:
-    """The program that the browsers get, played by two peers whose messages need 5
-    frames. Both turn, walk and shoot, and both must have the same match."""
+@pytest.mark.parametrize(
+    ("game", "people"), [("arena", 2), ("spike", 2), ("spike", 10)]
+)
+def test_people_play_one_match_with_late_messages(game: str, people: int) -> None:
+    """The program that the browsers get, played by peers whose messages need 5
+    frames. All turn, walk and shoot, and all must have the same match."""
     pytest.importorskip("mug_arena")
     from examples.arena.spike import spike_study
     from examples.arena.study import arena_study
 
-    study = (arena_study if game == "arena" else spike_study)(two_people=True)
+    study = arena_study(two_people=True) if game == "arena" else spike_study(people)
     plays = study.game_activities[game]
     spec = peer_game_for(plays)
     manifest = browser_mesh_manifest(spec)
-    handles = ("handle_a", "handle_b")
+    handles = [f"handle_{letter}" for letter in "abcdefghij"[:people]]
     peers: dict[str, Any] = {}
-    for me, other in (handles, handles[::-1]):
+    for me in handles:
+        others = tuple(one for one in handles if one != me)
         program: dict[str, Any] = {}
         exec(manifest["source_bundle"], program)
         config = mesh_run_config(
             manifest,
             local_peer_handle=me,
-            peer_handles=(other,),
+            peer_handles=others,
             room_handle="room",
             negotiation_generation=1,
             seed=0,
@@ -119,14 +122,14 @@ def test_two_people_play_one_match_with_late_messages(game: str) -> None:
         made = boot_mesh_driver(
             json.dumps(config), program["make_replica"], program["draw"], program["act"]
         )
-        peers[me] = (made, program["act"], other)
+        peers[me] = (made, program["act"], others)
     late: list[tuple[int, str, str, str]] = []
     parts: list[str] = []
     for frame in range(1000):
         for due, sender, to, text in [one for one in late if one[0] <= frame]:
             peers[to][0].receive(sender, text)
             late.remove((due, sender, to, text))
-        for number, (me, (driver, act, other)) in enumerate(peers.items()):
+        for number, (me, (driver, act, others)) in enumerate(peers.items()):
             keys = ["w"] if (frame // (40 + 9 * number)) % 2 else ["d", " "]
             if driver.waits():
                 texts = driver.linger()
@@ -135,19 +138,20 @@ def test_two_people_play_one_match_with_late_messages(game: str) -> None:
                 texts = driver.tick(
                     act(keys, turn, 1, shoots, False), act(keys, 0, 0, shoots, False)
                 )
-            late += [(frame + 5, me, other, text) for text in texts]
+            late += [(frame + 5, me, to, text) for to in others for text in texts]
         part = peers["handle_a"][0].next_part()
         parts += [part] if part else []
         if all(driver.ready_to_finalize() for driver, _, _ in peers.values()):
             break
-    first, second = (peers[handle][0] for handle in handles)
-    for driver in (first, second):
+    drivers = [peers[handle][0] for handle in handles]
+    first, second = drivers[:2]
+    for driver in drivers:
         driver.finalize()
         assert driver.rollback_count() > 10 and driver.disputed_frames() == []
         assert driver.max_rollback_depth() <= 15
         # Each person sees the match from their own eyes.
         assert any(one["op"] == "eyes" for one in driver.commands())
-    assert first.frame_hashes() == second.frame_hashes()
+    assert all(one.frame_hashes() == first.frame_hashes() for one in drivers)
     assert first.frame_count() == 400
     assert first.commands() != second.commands()
     # The parts that the server got while the match went on, and the rest.

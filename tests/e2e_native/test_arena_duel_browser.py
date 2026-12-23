@@ -1,10 +1,10 @@
-"""Two people play the arena in two real browsers, and nobody sends the match state.
+"""People play the arena in real browsers, two or ten, and nobody sends the match state.
 
 Each browser plays the whole match and sends only the actions of its person, over a
 real WebRTC connection that is slow and loses messages. A processor is too slow to draw
-two 3D worlds, so these browsers do everything but the last call that draws. The two
-must still have one match, and the server must record it, also when one person leaves
-before the end.
+many 3D worlds: two browsers do everything but the last call that draws, and ten draw
+nothing. They must still have one match, and the server must record it, also when one
+person leaves before the end.
 
 The arena's package is not in the repository, so these tests run only where
 ``examples/arena/build.sh`` has made it.
@@ -31,6 +31,7 @@ from test_arena_browser import _TURN
 
 from examples.arena.spike import (
     SpikeDuel,
+    SpikeTeams,
     spike_controls,
     spike_render,
     spike_scene,
@@ -55,13 +56,15 @@ FRAMES = 480
 
 
 @pytest.fixture
-def two_browsers(browser_type: BrowserType) -> Iterator[list[Browser]]:
-    # Two browsers and not two pages of one: only one page of a browser has the mouse.
+def browsers(
+    browser_type: BrowserType, request: pytest.FixtureRequest
+) -> Iterator[list[Browser]]:
+    # A browser for each person, not a page: only one page of a browser has the mouse.
     made = [
         browser_type.launch(
             args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
         )
-        for _ in PEOPLE
+        for _ in GAMES[request.param][-1]
     ]
     yield made
     for one in made:
@@ -80,20 +83,28 @@ def short_spike_duel() -> Any:
     return made
 
 
-GAMES = {
-    "duel": ("cp_sunshine", short_duel, controls, scene, render),
-    "spike": ("pd_split", short_spike_duel, spike_controls, spike_scene, spike_render),
+def short_spike_teams() -> Any:
+    made = SpikeTeams()
+    made.max_steps = 480
+    return made
+
+
+SPIKE = (spike_controls, spike_scene, spike_render)
+GAMES: dict[str, Any] = {
+    "duel": ("cp_sunshine", short_duel, controls, scene, render, PEOPLE),
+    "spike": ("pd_split", short_spike_duel, *SPIKE, PEOPLE),
+    "teams": ("pd_split", short_spike_teams, *SPIKE, tuple(SpikeTeams.soldiers)),
 }
 
 
 def _study(name: str) -> Study:
-    land, make, act, see, draw = GAMES[name]
+    land, make, act, see, draw, people = GAMES[name]
     return Study(
         Game(
             name,
             make,
             client_side=True,
-            seats={agent: Human() for agent in PEOPLE},
+            seats={agent: Human() for agent in people},
             controls=act,
             scene=see,
             render=draw,
@@ -111,11 +122,18 @@ def _without_the_last_call(route: Route) -> None:
     route.fulfill(response=answer, body=code.replace(call, "void ("))
 
 
+def _without_drawing(route: Route) -> None:
+    """Draw nothing. The rest of the drawing alone makes ten browsers too slow here."""
+    code, call = (answer := route.fetch()).text(), "surface.draw({ commands });"
+    assert call in code
+    route.fulfill(response=answer, body=code.replace(call, ""))
+
+
 @contextmanager
 def _playing(
     browsers: list[Browser], store: InMemoryStore, link: Impairment, name: str = "duel"
 ) -> Iterator[tuple[list[Page], list[str]]]:
-    """Serve the study and bring the two people into one running match. Give their
+    """Serve the study and bring the people into one running match. Give their
     pages, and the parts of the match that were sent to the server."""
     parts: list[str] = []
 
@@ -129,15 +147,18 @@ def _playing(
             context = one.new_context(viewport={"width": 700, "height": 500})
             install_impairment(context, link, late_ms=50)
             pages.append(context.new_page())
-            pages[-1].route("**/scene3d.js*", _without_the_last_call)
+            if name == "teams":
+                pages[-1].route("**/p2pGame.js*", _without_drawing)
+            else:
+                pages[-1].route("**/scene3d.js*", _without_the_last_call)
             pages[-1].on("websocket", lambda ws: ws.on("framesent", sent))
-            pages[-1].goto(address)
+            pages[-1].goto(address, wait_until="commit")  # the pages load together
             if len(pages) == 1:  # the first person is told why nothing plays
                 waiting = pages[0].get_by_text(
                     "Waiting for another player...", exact=True
                 )
                 waiting.wait_for(timeout=60_000)
-                # The countdown is for two: it starts when the other person is here.
+                # The countdown starts when everyone is here.
                 time.sleep(1)
                 shown = pages[0].locator("canvas.canvas").locator("..").inner_text()
                 assert "Waiting for another player..." in shown
@@ -160,19 +181,21 @@ def _values(store: InMemoryStore, episode: dict[str, Any]) -> list[Any]:
     )
 
 
-@pytest.mark.parametrize("name", GAMES)
-def test_two_people_have_one_match_over_a_bad_connection(
-    two_browsers: list[Browser],
+@pytest.mark.parametrize(
+    ("browsers", "name"), [(one, one) for one in GAMES], indirect=["browsers"]
+)
+def test_people_have_one_match_over_a_bad_connection(
+    browsers: list[Browser],
     name: str,
 ) -> None:
     store = InMemoryStore()
     link = Impairment(latency_ms=80, jitter_ms=30, loss=0.05)
-    with _playing(two_browsers, store, link, name) as (pages, parts):
+    with _playing(browsers, store, link, name) as (pages, parts):
         for page in pages:
             page.keyboard.down("w")
         for turn in range(10):
             for number, page in enumerate(pages):
-                page.evaluate(_TURN, [30 - 60 * number, 2, turn % 2 == 0])
+                page.evaluate(_TURN, [30 - 60 * (number % 2), 2, turn % 2 == 0])
             time.sleep(0.15)
         for page in pages:
             page.keyboard.up("w")
@@ -189,7 +212,7 @@ def test_two_people_have_one_match_over_a_bad_connection(
     assert all(count["dropped"] > 0 and count["late"] > 0 for count in hurt)
     assert max(said) > 5, "nothing was corrected, so nothing was late"
     # The values of each person are recorded under the name of the agent.
-    for agent in PEOPLE:
+    for agent in GAMES[name][-1]:
         did = [frame.actions[agent] for frame in frames]
         assert sum(one["forward"] for one in did) > 10
         assert sum(one["fire"] for one in did) >= 3
@@ -212,11 +235,12 @@ def _finished(page: Page) -> int:
     return int(found[2])
 
 
+@pytest.mark.parametrize("browsers", ["duel"], indirect=True)
 def test_a_match_that_one_person_leaves_is_recorded(
-    two_browsers: list[Browser],
+    browsers: list[Browser],
 ) -> None:
     store = InMemoryStore()
-    with _playing(two_browsers, store, Impairment(latency_ms=30)) as (pages, parts):
+    with _playing(browsers, store, Impairment(latency_ms=30)) as (pages, parts):
         # Five seconds of the match make one part for the server.
         for _ in range(120):
             if parts:

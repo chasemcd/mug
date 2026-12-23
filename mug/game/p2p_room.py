@@ -64,6 +64,7 @@ class P2PRoom:
         self._lease_is_current = runtime.lease_is_current
         self._fence_lease = runtime.fence_lease
         self._members = {member.peer_handle: member for member in binding.members}
+        self._others = len(self._members) - 1
         self._by_connection = {
             member.connection_id: member.peer_handle for member in binding.members
         }
@@ -401,13 +402,13 @@ class P2PRoom:
         times = self._signal_times[peer_handle]
         while times and now - times[0] >= self.limits.signal_window_seconds:
             times.popleft()
-        if len(times) >= self.limits.max_signals_per_window:
+        if len(times) >= self.limits.max_signals_per_window * self._others:
             raise P2PRoomError("quota.rate_limited", "signals are arriving too quickly")
         times.append(now)
 
     def _check_new_signal(self, peer_handle: str) -> None:
         count = self._signal_count[peer_handle] + 1
-        if count > self.limits.max_signals_per_peer:
+        if count > self.limits.max_signals_per_peer * self._others:
             raise P2PRoomError("runtime.backpressure", "the signal limit was reached")
         self._signal_count[peer_handle] = count
 

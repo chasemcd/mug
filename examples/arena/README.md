@@ -28,6 +28,7 @@ uv run python -m examples.arena.study        # one person
 uv run python -m examples.arena.study duel   # two people: open it in two browser windows
 uv run python -m examples.arena.spike        # plant and defuse, one person
 uv run python -m examples.arena.spike duel   # plant and defuse, two people
+uv run python -m examples.arena.spike teams  # plant and defuse, ten people
 ```
 
 The arena is not public. `build.sh` reads its rules (`native/arena.h`) and its two maps, and

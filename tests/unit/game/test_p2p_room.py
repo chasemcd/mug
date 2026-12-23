@@ -428,6 +428,28 @@ def test_an_oversize_signal_payload_is_refused() -> None:
     assert caught.value.code == "runtime.backpressure"
 
 
+def test_ten_people_can_open_all_their_connections_in_one_second() -> None:
+    """The burst bound is for each connection, and each of ten people makes nine."""
+    room = _room(_Authority(), count=10)
+
+    def signal(number: int) -> None:
+        room.relay_signal(
+            connection_id=_connection(1),
+            request_id=f"request_{number}",
+            target_peer_handle=room.peer_handles[1 + number % 9],
+            negotiation_generation=1,
+            signal_kind="candidate",
+            payload_json="{}",
+        )
+
+    allowed = 9 * RoomLimits().max_signals_per_window
+    for number in range(allowed):
+        signal(number)
+    with pytest.raises(P2PRoomError) as caught:
+        signal(allowed)
+    assert caught.value.code == "quota.rate_limited"
+
+
 def test_the_signal_rate_window_and_total_are_both_bounded() -> None:
     """One peer cannot flood a room in a burst or over the whole negotiation."""
     authority = _Authority()

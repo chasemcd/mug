@@ -376,17 +376,18 @@ class Arena(gymnasium.Env[Any, Any]):
 
 
 class Duel(ParallelEnv[Any, Any, Any]):
-    """A match for two people, one soldier on each team. Their browsers play it
-    together, so the whole match can be kept and taken back (``get_state``)."""
+    """A match for two people, one soldier on each team. ``soldiers`` says which player
+    of the arena each person is. Their browsers play the match together, so the whole
+    match can be kept and taken back (``get_state``)."""
 
     metadata: ClassVar[dict[str, Any]] = {"name": "duel", "render_fps": 60}
     soldiers: ClassVar[dict[str, int]] = SOLDIER
 
     def __init__(self) -> None:
-        self.match = self.make_match([self.soldiers[agent] for agent in PEOPLE])
+        self.match = self.make_match(list(self.soldiers.values()))
         self.max_steps = self.match.length
-        self.possible_agents = list(PEOPLE)
-        self.agents = list(PEOPLE)
+        self.possible_agents = list(self.soldiers)
+        self.agents = list(self.soldiers)
 
     def make_match(self, people: list[int]) -> Any:
         return Match(people)
@@ -399,31 +400,32 @@ class Duel(ParallelEnv[Any, Any, Any]):
 
     def seen(self) -> dict[Any, Any]:
         rows = self.match.rules.observed(self.match.state)
-        people = zip(PEOPLE, self.match.people, strict=True)
+        people = zip(self.soldiers, self.match.people, strict=True)
         return {agent: rows[player] for agent, player in people}
 
     def infos(self) -> dict[Any, Any]:
-        people = zip(PEOPLE, self.match.people, strict=True)
+        people = zip(self.soldiers, self.match.people, strict=True)
         return {agent: {"player": player} for agent, player in people}
 
     def reset(self, seed: int | None = None, options: Any = None) -> Any:
         self.match.start()
-        self.agents = list(PEOPLE)
+        self.agents = list(self.soldiers)
         return self.seen(), self.infos()
 
     def step(self, actions: Any) -> Any:
         match = self.match
-        match.play([actions[agent] for agent in PEOPLE])
-        rewards = dict.fromkeys(PEOPLE, 0.0)
+        match.play([actions[agent] for agent in self.soldiers])
+        rewards = dict.fromkeys(self.soldiers, 0.0)
         if match.won_now():
             rewards = {
                 agent: 1.0 if player // match.teams == match.winner else -1.0
-                for agent, player in zip(PEOPLE, match.people, strict=True)
+                for agent, player in zip(self.soldiers, match.people, strict=True)
             }
         over, late = match.over(), match.time >= self.max_steps
         if over or late:
             self.agents = []
-        ended, cut = dict.fromkeys(PEOPLE, over), dict.fromkeys(PEOPLE, late)
+        ended = dict.fromkeys(self.soldiers, over)
+        cut = dict.fromkeys(self.soldiers, late)
         return self.seen(), rewards, ended, cut, self.infos()
 
     def get_state(self) -> dict[str, Any]:

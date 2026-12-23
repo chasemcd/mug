@@ -1,4 +1,4 @@
-"""Plant and defuse in the browser: one person or two, and scripted players.
+"""Plant and defuse in the browser: for one person, two or ten.
 
 One team carries a spike to site A or B and plants it, and the other team stops them or
 defuses it. A team has five players, and all are the same: they have a rifle, heal a
@@ -10,6 +10,9 @@ Build the arena one time (see ``README.md``), then, from the top folder::
 
     uv run python -m examples.arena.spike        # one person
     uv run python -m examples.arena.spike duel   # two people, in two browsers
+    uv run python -m examples.arena.spike teams  # ten people, in ten browsers
+
+Scripted players take the places that no person has.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from examples.arena.study import (
     CREAM,
     INK,
     PACKAGE,
-    PEOPLE,
     RED,
     Arena,
     Duel,
@@ -88,6 +90,11 @@ programs."""
 TOGETHER = """You play against **another person**. Each of you has four teammates, who
 are programs. The match starts when the other person is here. Then **click the
 picture**, so that the mouse belongs to the game."""
+TEAMS = """You play with **four teammates** against five other players. All of them are
+**people**. The colour in the lower right corner is the colour of your team. The match
+starts when all ten people are here. Then **click the picture**, so that the mouse
+belongs to the game. Please stay until the end: if one person leaves, the match ends for
+everyone."""
 
 ROUNDS = 4
 TEAM = 5  # players of one team
@@ -320,6 +327,15 @@ class SpikeDuel(Duel):
         return actions_of_a_person(use=spaces.Discrete(7), weapon=spaces.Discrete(3))
 
 
+class SpikeTeams(SpikeDuel):
+    """A match for ten people. The five red ones attack first."""
+
+    soldiers: ClassVar[dict[str, int]] = {
+        **{f"red-{number + 1}": number for number in range(TEAM)},
+        **{f"blue-{number + 1}": TEAM + number for number in range(TEAM)},
+    }
+
+
 def spike_arena() -> Any:
     """Make the match for one person."""
     return SpikeArena()
@@ -328,6 +344,11 @@ def spike_arena() -> Any:
 def spike_duel() -> Any:
     """Make the match for two people."""
     return SpikeDuel()
+
+
+def spike_teams() -> Any:
+    """Make the match for ten people."""
+    return SpikeTeams()
 
 
 def spike_controls(keys: Any, mouse: Any) -> dict[str, Any]:
@@ -835,9 +856,14 @@ def spike_render(surface: Any, step: Any) -> None:
     draw_words(surface, seen, player, watched)
 
 
-def spike_study(two_people: bool = False) -> Study:
-    """Return the ordered activities one participant walks through."""
-    who = TOGETHER if two_people else ALONE
+def spike_study(people: int = 1) -> Study:
+    """Return the ordered activities one participant walks through. ``people`` is how
+    many play one match: 1, 2 or 10."""
+    make, agents, who = {
+        1: (spike_arena, ["agent"], ALONE),
+        2: (spike_duel, list(SpikeDuel.soldiers), TOGETHER),
+        10: (spike_teams, list(SpikeTeams.soldiers), TEAMS),
+    }[people]
     return Study(
         Form(
             "consent",
@@ -850,20 +876,21 @@ def spike_study(two_people: bool = False) -> Study:
         Page("instructions", INSTRUCTIONS.format(who=who)),
         Game(
             "spike",
-            spike_duel if two_people else spike_arena,
+            make,
             client_side=True,
-            seats={agent: Human() for agent in (PEOPLE if two_people else ["agent"])},
+            seats={agent: Human() for agent in agents},
             controls=spike_controls,
             scene=spike_scene,
             render=spike_render,
             assets=files_for("pd_split"),
             packages=[str(PACKAGE)],
             size=(1120, 630),
-            start_button=not two_people,  # two people start at the same time
+            start_button=people == 1,  # people who play together start together
         ),
         Page("debrief", "# Thank you\n\nThat is the end of the study."),
     )
 
 
 if __name__ == "__main__":
-    spike_study(two_people="duel" in sys.argv[1:]).run()
+    how = sys.argv[1] if len(sys.argv) > 1 else "alone"
+    spike_study({"alone": 1, "duel": 2, "teams": 10}[how]).run()

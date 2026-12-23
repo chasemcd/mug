@@ -44,6 +44,9 @@ class RoomLimits:
     transport-neutral: the mount derives it from its own game specification
     (``BrowserP2PConfig.room_limits``). A number set here is the author's own and
     is used as written.
+
+    The two signal counts are for each other peer in the room, because a peer makes
+    one connection to each of them.
     """
 
     validation_timeout_seconds: float = 15.0
