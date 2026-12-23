@@ -119,6 +119,7 @@ class Match:
     """
 
     length = 5 * 60 * 60  # five minutes
+    teams = 2  # players of one team
     after_win = 180  # frames that show who won
     medics = True  # whether the second player of each team is a medic
     # Everything that changes in a match, so a frame can be played again.
@@ -159,8 +160,10 @@ class Match:
         # What was heard: the sound, who made it, who hears it (-1 is everybody),
         # x, y, height, and the time.
         self.noises: list[list[Any]] = []
-        self.walked = [0.0] * 4  # how far each player walked, in cells
-        self.healed = [-HEAL_EVERY] * 4  # when each player was last heard to heal
+        self.walked = [0.0] * 2 * self.teams  # how far each player walked, in cells
+        self.healed = (
+            [-HEAL_EVERY] * 2 * self.teams
+        )  # when each player was last heard to heal
 
     def kept(self) -> dict[str, Any]:
         return {name: getattr(self, name) for name in self.CHANGES}
@@ -203,8 +206,8 @@ class Match:
             self.jump[who] = self.fire[who] = 0
         self.before = self.state.copy()
         self.winner = self.rules.step(self.state, commands)
-        old_players, old_rockets, old_goals = parts(self.before, 4)
-        players, rockets, goals = parts(self.state, 4)
+        old_players, old_rockets, old_goals = parts(self.before, 2 * self.teams)
+        players, rockets, goals = parts(self.state, 2 * self.teams)
         self.stop_at_walls(old_players, players)
         self.happened(old_players.tolist(), players.tolist())
         self.goals_changed(old_goals.tolist(), goals.tolist())
@@ -213,12 +216,9 @@ class Match:
             if lost[player] > 0:
                 self.hurt[who] = 20
                 self.noise("hurt", player, hears=player)
-            other = 2 - player // 2 * 2  # the soldier of the other team
-            if max(lost[other : other + 2]) > 0:  # a medic hurts nobody
-                self.hit[who] = 12
-                self.noise("hit", player, hears=player)
+            self.show_hit(who, player, lost)
             if self.winner >= 0:
-                won = self.winner == player // 2
+                won = self.winner == player // self.teams
                 self.noise("win" if won else "lose", player, hears=player)
         for number, (old, new) in enumerate(zip(old_rockets, rockets, strict=True)):
             # The arena leaves a rocket that exploded at the place of its blast. It can
@@ -226,6 +226,14 @@ class Match:
             if new[6] == 0 and (old[6] > 0 or tuple(new[:3]) != tuple(old[:3])):
                 self.blasts.append([*new[:3].tolist(), 0])
                 self.noise("blast", number, new[:3].tolist())
+
+    def show_hit(self, who: int, player: int, lost: list[float]) -> None:
+        """Remember that a person hurt somebody. ``lost`` is the health that each
+        player lost in this step."""
+        other = 2 - player // 2 * 2  # the soldier of the other team
+        if max(lost[other : other + 2]) > 0:  # a medic hurts nobody
+            self.hit[who] = 12
+            self.noise("hit", player, hears=player)
 
     def goals_changed(self, before: list[Any], now: list[Any]) -> None:
         """Remember what happened to the points."""
@@ -295,9 +303,13 @@ class Match:
                 self.deaths.append([*old[:3], number, 0])
                 self.noise("bricks", number, old[:3])
             elif new[clip] < old[clip]:
-                self.noise("shot", number, old[:3])
+                self.shot(number, old, new)
             elif new[clip] > old[clip]:
                 self.noise("reload", number, hears=number)
+
+    def shot(self, number: int, old: list[Any], new: list[Any]) -> None:
+        """Remember that a player fired."""
+        self.noise("shot", number, old[:3])
 
     def noise(
         self, name: str, source: int, at: Any = (0, 0, 0), hears: int = -1
@@ -357,7 +369,7 @@ class Arena(gymnasium.Env[Any, Any]):
         match.play([action])
         reward = 0.0
         if match.won_now():
-            reward = 1.0 if match.winner == match.people[0] // 2 else -1.0
+            reward = 1.0 if match.winner == match.people[0] // match.teams else -1.0
         late = match.time >= self.max_steps
         info = {"player": match.people[0]}
         return self.seen(), reward, match.over(), late, info
@@ -368,9 +380,10 @@ class Duel(ParallelEnv[Any, Any, Any]):
     together, so the whole match can be kept and taken back (``get_state``)."""
 
     metadata: ClassVar[dict[str, Any]] = {"name": "duel", "render_fps": 60}
+    soldiers: ClassVar[dict[str, int]] = SOLDIER
 
     def __init__(self) -> None:
-        self.match = self.make_match([SOLDIER[agent] for agent in PEOPLE])
+        self.match = self.make_match([self.soldiers[agent] for agent in PEOPLE])
         self.max_steps = self.match.length
         self.possible_agents = list(PEOPLE)
         self.agents = list(PEOPLE)
@@ -404,7 +417,7 @@ class Duel(ParallelEnv[Any, Any, Any]):
         rewards = dict.fromkeys(PEOPLE, 0.0)
         if match.won_now():
             rewards = {
-                agent: 1.0 if player // 2 == match.winner else -1.0
+                agent: 1.0 if player // match.teams == match.winner else -1.0
                 for agent, player in zip(PEOPLE, match.people, strict=True)
             }
         over, late = match.over(), match.time >= self.max_steps
@@ -431,7 +444,9 @@ def duel() -> Any:
     return Duel()
 
 
-def fallen_bricks(floor: Any, death: list[float], medics: bool = True) -> list[Any]:
+def fallen_bricks(
+    floor: Any, death: list[float], medics: bool = True, teams: int = 2
+) -> list[Any]:
     """Return the bricks of a player that died: colour, place, yaw and pitch of each.
 
     ``floor(x, y)`` is the height of the ground. All is in cells and seconds. The
@@ -439,7 +454,7 @@ def fallen_bricks(floor: Any, death: list[float], medics: bool = True) -> list[A
     """
     x, y, z, number, age = death
     second = age / 60
-    team = TEAMS[int(number) // 2]
+    team = TEAMS[int(number) // teams]
     # A medic has a light coat.
     is_medic = medics and number % 2 == 1
     body = ("skin", team, "skin") if is_medic else (team, team, "skin")
@@ -492,8 +507,8 @@ def moving_things(env: Any) -> dict[str, Any]:
     if match.winner < 0 and match.frames != 1:
         share = match.time / match.frames - match.steps
 
-    old_players, _, _ = parts(match.before, 4)
-    now_players, now_rockets, _ = parts(match.state, 4)
+    old_players, _, _ = parts(match.before, 2 * match.teams)
+    now_players, now_rockets, _ = parts(match.state, 2 * match.teams)
     uber, healing = PLAYER.index("uber"), PLAYER.index("healing")
     players = []
     for old_row, row in zip(old_players.tolist(), now_players.tolist(), strict=True):
@@ -513,8 +528,10 @@ def moving_things(env: Any) -> dict[str, Any]:
         now["way"], now["speed"] = math.atan2(moved[1], moved[0]), math.hypot(*moved)
         now["view"], now["view_up"] = now["yaw"], now["aim"]
         now["hit"] = now["hurt"] = 0
-        now["weapon"], now["swap"] = 1, 0.0  # the launcher, and it is in the hands
+        now["team"] = len(players) // match.teams
         now["medic"] = match.medics and len(players) % 2 == 1
+        # What is in the hands. ``swap`` goes from 1 to 0 while they take it.
+        now["gun"], now["swap"] = "medic" if now["medic"] else "launcher", 0.0
         # The charge of a medic protects the medic and the player that it heals.
         now["safe"] = now["uber"] > 0 or any(
             medic[uber] > 0 and medic[healing] == len(players)
@@ -550,7 +567,10 @@ def moving_things(env: Any) -> dict[str, Any]:
                 int(number),
                 age,
                 fallen_bricks(
-                    land.height, [*land.place(*at), number, age], match.medics
+                    land.height,
+                    [*land.place(*at), number, age],
+                    match.medics,
+                    match.teams,
                 ),
             )
             for *at, number, age in match.deaths
@@ -605,11 +625,13 @@ def goal(points: Any, team: int) -> int | None:
     return None
 
 
-def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
-    """Draw a player that is not the person: the legs, and the body on them."""
+def draw_player(surface: Any, number: int, one: Any, mate: bool, away: float) -> None:
+    """Draw a player that is not the person: the legs, and the body on them. ``away``
+    is how far it is from the eyes."""
     x, y, z = one["at"]
-    team = TEAMS[number // 2]
+    team = TEAMS[one["team"]]
     kind = "medic" if one["medic"] else "soldier"
+    body = "soldier" if one["gun"] == "launcher" else one["gun"]
     movement, legs, speed = "idle", one["yaw"], 1.0
     if one["rise"] != 0:
         movement = "jump"
@@ -628,7 +650,7 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
     )
     surface.model(
         f"body-{number}",
-        f"{kind if one['weapon'] == 1 else 'healer'}-body-{team}",
+        f"{body}-body-{team}",
         at=(x, y, z + WAIST),
         yaw=one["yaw"],
         pitch=one["aim"] * 0.7,
@@ -636,13 +658,16 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
         speed=abs(speed),
     )
     if one["safe"]:
-        color = team_color(number // 2)
+        color = team_color(one["team"])
         surface.sphere(
             f"uber-{number}", at=(x, y, z + 0.9), radius=1.1, color=color, alpha=0.4
         )
     if mate:
         name = f"{'Medic' if one['medic'] else 'Partner'}  {one['health']:.0f}"
-        surface.label("mate", name, at=(x, y, z + 2.05), size=0.24, color="#f3e3c3")
+        at = (x, y, z + 2.05)
+        # Not too large when it is near.
+        size = min(0.24, round(0.03 + 0.03 * away, 2))
+        surface.label(f"mate-{number}", name, at=at, size=size, color="#f3e3c3")
 
 
 def draw_sign(surface: Any, name: str, word: str, at: Any, me: Any, color: str) -> None:
@@ -771,7 +796,7 @@ def draw_shots(surface: Any, seen: Any, player: int) -> None:
             away = math.dist(start[:2], end[:2])
             share = max(0.1, 1 - 1.1 / max(away, 0.1))
             end = tuple(a + (b - a) * share for a, b in zip(start, end, strict=True))
-        color = team_color(number // 2)
+        color = team_color(one["team"])
         for name, width, alpha in (("ray", 0.08, 0.4), ("core", 0.025, 0.9)):
             surface.beam(
                 f"{name}-{number}", start=start, end=end, width=width, color=color,
@@ -805,6 +830,7 @@ STEPS = tuple(f"step{number}" for number in range(6))
 HEALS = tuple(f"heal{number}" for number in range(4))
 VOLUMES = {
     "shot": 0.6, "blast": 1.0, "bricks": 0.9, "reload": 0.4, "hit": 0.4,
+    "head": 0.7, "rifle": 0.5,
     "hurt": 0.6, "capture": 0.6, "win": 0.6, "lose": 0.6, "jump": 0.4,
     "land": 0.6, "back": 0.4, "key": 0.5, "beep": 0.7, "boom": 1.0, "planted": 0.6,
     "defused": 0.6, "throw": 0.5, "swap": 0.35, "bounce": 0.5, "smoke": 0.7,
@@ -812,8 +838,8 @@ VOLUMES = {
     **dict.fromkeys(STEPS, 0.4), **dict.fromkeys(HEALS, 0.4),
 }  # fmt: skip
 PLACED = (
-    "throw", "bounce", "swap", "smoke", "flash", "shot", "blast", "bricks", "jump",
-    "land", "back", "key", "beep", "boom",
+    "throw", "bounce", "swap", "smoke", "flash", "shot", "rifle", "blast",
+    "bricks", "jump", "land", "back", "key", "beep", "boom",
     *STEPS, *HEALS,
 )  # fmt: skip
 
@@ -895,20 +921,23 @@ def draw_clock(surface: Any, left: int) -> None:
     surface.text(text=clock, x=0.476, y=0.069, font_size=25, color=CREAM)
 
 
-def draw_body(surface: Any, me: Any, player: int) -> None:
-    """Draw the health of the person, and the rockets in the launcher."""
+def draw_health(surface: Any, me: Any, full: float) -> None:
+    """Draw the health of the person. ``full`` is the most that they can have."""
     health = math.ceil(me["health"])
     surface.polygon(points=cross(0.075, 0.885, 0.092), color=INK)
     surface.polygon(points=cross(0.075, 0.885, 0.082), color="#8b8171")
     if health > 0:
         color = "#d8392b" if health < 70 else CREAM
         surface.polygon(
-            points=cross(0.075, 0.885, 0.026 + 0.056 * health / 200), color=color
+            points=cross(0.075, 0.885, 0.026 + 0.056 * health / full), color=color
         )
     shift = 0.0085 * len(str(health))
     surface.text(text=str(health), x=0.075 - shift, y=0.9, font_size=27, color=INK)
 
-    # The launcher: the rockets in it.
+
+def draw_body(surface: Any, me: Any, player: int) -> None:
+    """Draw the health of the person, and the rockets in the launcher."""
+    draw_health(surface, me, 200)
     panel(surface, 0.83, 0.86, 0.14, 0.09, team_color(player // 2))
     surface.text(text=f"{me['clip']:.0f}", x=0.845, y=0.93, font_size=44, color=CREAM)
     for number in range(4):
@@ -969,9 +998,9 @@ def draw_world(
     surface.model("map", f"map-{land}", at=(0, 0, 0))
     for number, one in enumerate(seen["players"]):
         # A mate that stands in the same place would hide everything.
-        near = math.dist(one["at"], me["at"]) < 0.6
-        if number != watched and one["health"] > 0 and not near:
-            draw_player(surface, number, one, number // 2 == player // 2)
+        away = math.dist(one["at"], me["at"])
+        if number != watched and one["health"] > 0 and away >= 0.6:
+            draw_player(surface, number, one, one["team"] == me["team"], away)
     draw_deaths(surface, seen)
     draw_shots(surface, seen, player)
     play_noises(surface, seen, player)
@@ -986,16 +1015,20 @@ def draw_world(
         # so it does not go into a wall in front of the person.
         small = 0.25
         sway = small * 0.012 * walks * math.sin(seen["time"] * 0.17)
-        kick = small * 0.14 * max(0, me["cooldown"] - 0.5) / 0.3
+        kick = max(0, me["cooldown"] - 0.5) / 0.3
+        if me["gun"] == "rifle":
+            kick = 0.25 * me["cooldown"] / 0.1
+        kick *= small * 0.14
         flat, up = math.cos(pitch), math.sin(pitch)
         hands = (
             x - kick * flat * math.cos(yaw) + sway * math.sin(yaw),
             y - kick * flat * math.sin(yaw) - sway * math.cos(yaw),
             eyes[2] - kick * up - abs(sway) - small * 0.6 * me["swap"],
         )
+        gun = "" if me["gun"] == "launcher" else me["gun"] + "-"
         surface.model(
             "hands",
-            f"hands-{'' if me['weapon'] == 1 else 'healer-'}{TEAMS[player // 2]}",
+            f"hands-{gun}{TEAMS[me['team']]}",
             at=hands,
             yaw=yaw,
             pitch=pitch + 0.25 * kick / small,

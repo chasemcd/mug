@@ -181,6 +181,48 @@ def healer(made: Figure, part: int, team: str, at: Any) -> None:
     made.piece(part, STEEL, muzzle, [0.04, 0.085], metal=True)
 
 
+def rifle(made: Figure, part: int, team: str, at: Any) -> None:
+    """Add a rifle whose middle is at ``at``."""
+    x, y, z = at
+    metal, wood = "#3d4247", "#8a5a33"
+    made.block(
+        part, metal, (x - 0.16, y - 0.03, z - 0.045), (x + 0.2, y + 0.03, z + 0.05)
+    )
+    made.block(
+        part, wood, (x + 0.2, y - 0.036, z - 0.035), (x + 0.42, y + 0.036, z + 0.035)
+    )
+    made.piece(
+        part, metal, [(x + 0.42, y, z + 0.01), (x + 0.66, y, z + 0.01)],
+        [0.02, 0.02], metal=True,
+    )  # fmt: skip
+    made.piece(
+        part, metal, [(x + 0.62, y, z + 0.01), (x + 0.7, y, z + 0.01)],
+        [0.03, 0.03], metal=True,
+    )  # fmt: skip
+    # The stock, the magazine and the grip.
+    stock = [(x - 0.16, y, z), (x - 0.42, y, z - 0.05)]
+    made.piece(part, wood, stock, [(0.03, 0.05), (0.03, 0.08)], square=4)
+    magazine = [
+        (x + 0.1, y, z - 0.04),
+        (x + 0.13, y, z - 0.15),
+        (x + 0.19, y, z - 0.24),
+    ]
+    made.piece(part, metal, magazine, [(0.022, 0.045)] * 3, square=4)
+    grip = [(x - 0.08, y, z - 0.04), (x - 0.13, y, z - 0.17)]
+    made.piece(part, wood, grip, [(0.024, 0.034)] * 2)
+    # The sights, and a band in the colour of the team.
+    made.block(part, metal, (x + 0.56, y - 0.008, z), (x + 0.58, y + 0.008, z + 0.08))
+    made.block(
+        part, metal, (x - 0.02, y - 0.02, z + 0.05), (x + 0.02, y + 0.02, z + 0.075)
+    )
+    made.block(
+        part,
+        TEAMS[team],
+        (x + 0.28, y - 0.04, z - 0.039),
+        (x + 0.33, y + 0.04, z + 0.039),
+    )
+
+
 def head(made: Figure, part: int) -> None:
     """Add a neck and a face with a strong chin."""
     made.piece(part, SKIN, [(0, 0, 0.5), (0.01, 0, 0.62)], [0.075, 0.07])
@@ -194,9 +236,9 @@ def head(made: Figure, part: int) -> None:
         made.piece(part, SKIN, ear, [0.03, 0.025])
 
 
-def soldier_body(team: str, heals: bool = False) -> Figure:
-    """Make the body of the soldier: a coat, a round helmet, and the launcher, or the
-    gun that heals."""
+def soldier_body(team: str, gun: str = "launcher") -> Figure:
+    """Make the body of the soldier: a coat, a round helmet, and a gun:
+    "launcher", "healer" or "rifle"."""
     made, color, dark = Figure(), TEAMS[team], DARK[team]
     body = made.part("body")
     made.piece(
@@ -229,9 +271,12 @@ def soldier_body(team: str, heals: bool = False) -> Figure:
         [(0.172, 0.195), (0.158, 0.18), (0.152, 0.17), (0.115, 0.13), (0.06, 0.07)],
         square=2.1, metal=True, shade=0.4,
     )  # fmt: skip
-    if heals:
+    if gun == "healer":
         healer(made, body, team, (0.42, -0.18, 0.18))
         holds = ((-1, (0.3, -0.2, 0.09)), (1, (0.48, -0.12, 0.14)))
+    elif gun == "rifle":
+        rifle(made, body, team, (0.36, -0.13, 0.42))
+        holds = ((-1, (0.24, -0.14, 0.29)), (1, (0.64, -0.1, 0.38)))
     else:
         launcher(made, body, team, (0.12, -0.27, 0.56))
         holds = ((-1, (0.16, -0.27, 0.38)), (1, (0.42, -0.2, 0.47)))
@@ -339,13 +384,15 @@ def breathe(made: Figure, body: int) -> None:
     made.animate("jump", share, {body: (none + 0.05, places(none))})
 
 
-def hands(team: str, heals: bool = False) -> Figure:
+def hands(team: str, gun: str = "launcher") -> Figure:
     """Make what a soldier sees of itself: its gun and an arm. The eyes are at
     the zero point."""
     made = Figure()
     root = made.part("hands")
-    if heals:
+    if gun == "healer":
         healer(made, root, team, (0.72, -0.32, -0.36))
+    elif gun == "rifle":
+        rifle(made, root, team, (0.66, -0.26, -0.27))
     else:
         launcher(made, root, team, (0.62, -0.34, -0.36))
     arm = [(0.1, -0.5, -0.8), (0.5, -0.38, -0.62)]
@@ -453,8 +500,9 @@ def build(folder: Path) -> None:
         rocket(team).save(folder / f"rocket-{team}.glb")
     for team in ("red", "blue"):
         hands(team).save(folder / f"hands-{team}.glb")
-        hands(team, heals=True).save(folder / f"hands-healer-{team}.glb")
-        soldier_body(team, heals=True).save(folder / f"healer-body-{team}.glb")
+        for gun in ("healer", "rifle"):
+            hands(team, gun).save(folder / f"hands-{gun}-{team}.glb")
+            soldier_body(team, gun).save(folder / f"{gun}-body-{team}.glb")
     plate().save(folder / "plate.glb")
     spike().save(folder / "spike.glb")
 

@@ -2,9 +2,8 @@
 
 These documents use ASD-STE100 Simplified Technical English.
 
-A small team shooter in the browser of the participant. The person is the red soldier,
-and scripted players of the arena play the other three. In a duel, a second person is the
-blue soldier, and each of the two has a scripted medic.
+A small team shooter in the browser of the participant. One person plays, or two against
+each other, and scripted players of the arena play all the others.
 
 There are two games, each on its own map:
 
@@ -12,9 +11,10 @@ There are two games, each on its own map:
 - **Plant and defuse** (`spike.py`): the attackers bring a spike to site A or B, plant it
   and protect it until it goes off. The defenders stop them or defuse it. A match has four
   rounds, and the people change sides after two. Hold **F** to plant or to defuse.
-  All players are the same here: each has the launcher, can take a healing gun (**2**, and
-  **1** for the launcher), and has one smoke (**Q**), one grenade (**E**) and one flash (**C**) in each round. A
-  flash makes the picture bright for up to 2.5 seconds, so tell participants who are
+  A team has **five** players, and all are the same: each has a rifle (**1**), a healing
+  gun that gives 100 health in a round (**2**), and one smoke (**Q**), one grenade (**E**)
+  and one flash (**C**). A shot to the head puts a player down, and the body takes four.
+  A flash makes the picture bright for up to 2.5 seconds, so tell participants who are
   sensitive to light about it.
 
 The rules are the arena's own C

@@ -43,7 +43,12 @@ POINT = ["owner", "capping", "progress"]
 THROW = ["x", "y", "z", "vx", "vy", "vz", "stage", "seconds"]
 READY, FLYING, OPEN, SPENT = range(4)  # the stages of a throw
 ABILITIES = ["smoke", "grenade", "flash"]  # each player throws each of them one time
+# What each player of a game with a spike has besides. ``hit`` is what the last shot of
+# the rifle did.
+GEAR = ["blind", "aid", "spread", "shot_x", "shot_y", "shot_z", "hit"]
+MISS, BODY, HEAD = range(3)
 SPIKE = ["carrier", "x", "y", "z", "planted", "user", "progress"]
+CLIP = 25  # rounds in a rifle
 ROCKETS, POINTS = 4, 5  # rockets of a player, and control points
 
 
@@ -121,8 +126,8 @@ class Rules:
     ``parts`` gives its players and rockets, and its points or its spike.
 
     With ``spike=True`` the game is plant and defuse, and ``seconds`` is the time to
-    plant. All its players are the same: they fire, heal and throw. Without it, the game
-    has control points."""
+    plant. All its players are the same: they have a rifle, heal and throw. Without it,
+    the game has control points."""
 
     def __init__(
         self,
@@ -190,7 +195,8 @@ class Rules:
 
     def scripted(self, state: Any, other_site: bool = False) -> Any:
         """Return the commands of the scripted players: one row for each player. With
-        a spike, they bring it to site A, or to site B with ``other_site=True``."""
+        a spike, the attackers bring it to site A, and more of the defenders wait there.
+        With ``other_site=True`` it is site B."""
         commands = np.zeros((self.players, len(COMMAND)), np.float32)
         setup = self.other_setup if other_site else self.setup
         self._call("arena_script", state, commands, setup=setup)
@@ -207,24 +213,21 @@ class Rules:
 
 def parts(state: Any, players: int) -> tuple[Any, Any, Any]:
     """Return the players, the rockets and the points of a state, one row for each. A
-    game with a spike has the numbers of the spike (``SPIKE``) and no points. A change
-    to a row changes the state."""
+    game with a spike has no rockets, and the numbers of the spike (``SPIKE``) in the
+    place of the points. A change to a row changes the state."""
     first = players * len(PLAYER)
     second = first + players * ROCKETS * len(ROCKET)
-    rest = state[second:-1]
-    return (
-        state[:first].reshape(players, len(PLAYER)),
-        state[first:second].reshape(players * ROCKETS, len(ROCKET)),
-        rest.reshape(POINTS, len(POINT))
-        if len(rest) == POINTS * len(POINT)
-        else rest[-len(SPIKE) :],
-    )
+    rows = state[:first].reshape(players, len(PLAYER))
+    if len(state) - 1 - second != POINTS * len(POINT):
+        return rows, state[:0].reshape(0, len(ROCKET)), state[-1 - len(SPIKE) : -1]
+    rockets = state[first:second].reshape(players * ROCKETS, len(ROCKET))
+    return rows, rockets, state[second:-1].reshape(POINTS, len(POINT))
 
 
 def abilities(state: Any, players: int) -> tuple[Any, Any]:
     """Return what the players of a game with a spike threw, one row for each player and
-    each of ``ABILITIES``, and the seconds that each player is still blind."""
-    first = players * (len(PLAYER) + ROCKETS * len(ROCKET))
+    each of ``ABILITIES``, and one row of ``GEAR`` for each player."""
+    first = players * len(PLAYER)
     second = first + players * len(ABILITIES) * len(THROW)
     throws = state[first:second].reshape(players * len(ABILITIES), len(THROW))
-    return throws, state[second : second + players]
+    return throws, state[second : second + players * len(GEAR)].reshape(players, -1)

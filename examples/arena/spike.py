@@ -1,9 +1,10 @@
 """Plant and defuse in the browser: one person or two, and scripted players.
 
 One team carries a spike to site A or B and plants it, and the other team stops them or
-defuses it. All players are the same: they fire rockets, heal, and throw a smoke, a
-grenade and a flash. Nobody comes back in a round. A match has four rounds, and the
-teams change sides after two. Everything else is the arena of ``study.py``.
+defuses it. A team has five players, and all are the same: they have a rifle, heal a
+little, and throw a smoke, a grenade and a flash. Nobody comes back in a round. A match
+has four rounds, and the teams change sides after two. Everything else is the arena of
+``study.py``.
 
 Build the arena one time (see ``README.md``), then, from the top folder::
 
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import math
 import sys
-from typing import Any
+from typing import Any, ClassVar
 
 from gymnasium import spaces
 
@@ -31,10 +32,9 @@ from examples.arena.study import (
     Match,
     actions_of_a_person,
     controls,
-    draw_body,
     draw_clock,
+    draw_health,
     draw_message,
-    draw_sight,
     draw_sign,
     draw_world,
     files_for,
@@ -63,34 +63,43 @@ How to play:
 
 - Move the **mouse** to look around. **W**, **A**, **S** and **D** walk, and **Space**
   jumps.
-- The **left mouse button** fires a rocket. You have four, and they load again.
-- You have two weapons. **1** takes the rocket launcher, and **2** takes the **healing
-  gun**: hold the left mouse button and look at your partner to heal them.
+- The **left mouse button** fires your **rifle**. A shot to the **head** puts a player
+  down at once. The body takes four shots.
+- The rifle is exact only when you **stand still** and fire a few shots at a time. The
+  cross in the middle opens when your shots go wide.
+- You have 25 shots, then the rifle loads for 2.5 seconds. **R** loads it before that.
+- **2** takes the **healing gun**: hold the left mouse button and look at a teammate to
+  heal them. You can give 100 health in a round. **1** takes the rifle again.
 - You have three abilities, each **one time in a round**. They fly where you look, fall
   and bounce:
-  - **Q**, a **smoke**: a cloud for 12 seconds that nobody sees through. Rockets go
+  - **Q**, a **smoke**: a cloud for 12 seconds that nobody sees through. Shots go
     through it.
   - **E**, a **grenade**: it goes off after 1.5 seconds and hurts players near it.
   - **C**, a **flash**: it goes off after 1 second and blinds everybody who looks at it,
-    also you and your partner. Look away! The picture then becomes bright for a moment.
+    also you and your team. Look away! The picture then becomes bright for a moment.
 - Hold **F** to plant the spike on the yellow ground of a site (4 seconds), or to defuse
   it (7 seconds). You cannot walk or fire while you do this.
 - Walk over a spike on the ground to pick it up.
 - **Esc** gives the mouse pointer back. Click the picture to play on.
 """
 
-ALONE = """You play with a **partner**. Two other players play against you. The partner
-and the others are programs."""
-TOGETHER = """You play against **another person**. Each of you has a partner, who is a
-program. The match starts when the other person is here. Then **click the picture**, so
-that the mouse belongs to the game."""
+ALONE = """You play with **four teammates** against five other players. All of them are
+programs."""
+TOGETHER = """You play against **another person**. Each of you has four teammates, who
+are programs. The match starts when the other person is here. Then **click the
+picture**, so that the mouse belongs to the game."""
 
 ROUNDS = 4
+TEAM = 5  # players of one team
 FUSE = 45  # seconds from the plant to the end, as in the rules
 # The scripted players go to site B in these rounds, and to site A in the others.
 OTHER_SITE = (1, 2)
+# In these rounds more of the scripted defenders wait at site B. So they are right in
+# two rounds, and wrong in two.
+OTHER_GUARDS = (1, 3)
 HEALER_HANDS = ("hands-healer-red", "hands-healer-blue")
-HEAL = 5  # what the hands do in the rules of the arena to heal
+HEAL = 5  # what the hands do in the rules of the arena to heal. 6 loads the rifle
+HEALTH = 150  # of a player who is not hurt
 
 
 class SpikeMatch(Match):
@@ -98,22 +107,28 @@ class SpikeMatch(Match):
 
     after_win = 240
     medics = False
+    teams = TEAM
     CHANGES = (*Match.CHANGES, "round", "began", "score", "beeped", "pops")
-    CHANGES += ("weapon", "swapped")
+    CHANGES += ("weapon", "swapped", "shots", "head")
     swap_frames = 15  # a weapon can work after this time
 
     def make_rules(self) -> Any:
         from mug_arena import Rules
 
-        return Rules(soldiers=2, medics=0, seconds=100, spike=True)
+        return Rules(soldiers=TEAM, medics=0, seconds=100, spike=True)
 
     def scripted(self) -> Any:
-        return self.rules.scripted(self.state, other_site=self.round in OTHER_SITE)
+        """Return the commands of the scripted players. The defenders do not know which
+        site the attackers chose."""
+        commands = self.rules.scripted(self.state, other_site=self.round in OTHER_SITE)
+        guards = self.rules.scripted(self.state, other_site=self.round in OTHER_GUARDS)
+        commands[TEAM:] = guards[TEAM:]
+        return commands
 
     def start(self) -> None:
         super().start()
         self.pops: list[list[float]] = []  # the flashes: x, y, height, age in frames
-        self.take_launchers()
+        self.take_rifles()
         # ``score`` is for the team that attacks first, and for the other one.
         self.round, self.began, self.score = 0, 0, [0, 0]
         self.beeped = 0  # when the spike last made a sound
@@ -122,11 +137,15 @@ class SpikeMatch(Match):
 
     def take_sides(self) -> None:
         """Give each person the soldier of the side that they play in this round."""
-        turned = 2 if self.round >= ROUNDS // 2 else 0
-        self.people = [(player + turned) % 4 for player in self.first_people]
+        turned = TEAM if self.round >= ROUNDS // 2 else 0
+        self.people = [(player + turned) % (2 * TEAM) for player in self.first_people]
 
-    def take_launchers(self) -> None:
-        """Give each person the launcher: weapon 1. Weapon 2 is the healing gun."""
+    def take_rifles(self) -> None:
+        """Give each person the rifle: weapon 1. Weapon 2 is the healing gun."""
+        # The shots of the last moment: from x, y, height, to x, y, height, the player,
+        # what it hit, and the age in frames.
+        self.shots: list[list[float]] = []
+        self.head = [0 for _ in self.people]  # frames that still show a hit to the head
         self.weapon = [1 for _ in self.people]
         self.swapped = [-self.swap_frames for _ in self.people]
 
@@ -138,9 +157,9 @@ class SpikeMatch(Match):
         time, number, score = self.time, self.round + 1, self.score
         super().start()
         self.pops = []
-        self.take_launchers()
+        self.take_rifles()
         self.time, self.steps = time, int(time / self.frames)
-        self.healed = [time] * 4
+        self.healed = [time] * 2 * TEAM
         self.round, self.began, self.score = number, time, score
         self.take_sides()
 
@@ -148,7 +167,7 @@ class SpikeMatch(Match):
         """Return the numbers of the spike, and the seconds on the clock."""
         from mug_arena import SPIKE, parts
 
-        numbers = parts(self.state, 4)[2].tolist()
+        numbers = parts(self.state, 2 * TEAM)[2].tolist()
         return {**dict(zip(SPIKE, numbers, strict=True)), "left": float(self.state[-1])}
 
     def play(self, actions: list[Any]) -> None:
@@ -157,6 +176,8 @@ class SpikeMatch(Match):
                 return
             self.next_round()
         self.pops = [[*at, age + 1] for *at, age in self.pops if age < 20]
+        self.shots = [[*one, age + 1] for *one, age in self.shots if age < 5]
+        self.head = [max(0, left - 1) for left in self.head]
         for who, action in enumerate(actions):
             if action["weapon"] not in (0, self.weapon[who]):
                 self.weapon[who] = int(action["weapon"])
@@ -201,9 +222,9 @@ class SpikeMatch(Match):
             hands.append({**action, "use": use})
         super().play_step(hands)
         stage, up = THROW.index("stage"), THROW.index("vz")
-        old_throws = abilities(self.before, 4)[0].tolist()
+        old_throws = abilities(self.before, 2 * TEAM)[0].tolist()
         for number, (old, new) in enumerate(
-            zip(old_throws, abilities(self.state, 4)[0].tolist(), strict=True)
+            zip(old_throws, abilities(self.state, 2 * TEAM)[0].tolist(), strict=True)
         ):
             at, kind = new[:3], number % 3
             if new[stage] == FLYING:
@@ -218,13 +239,48 @@ class SpikeMatch(Match):
                     self.pops.append([*at, 0])
                     self.noise("flash", number, at)
                     continue
-                self.noise("blast", 16 + number, at)
-                # It is larger than a rocket: one blast, and four around it.
+                self.noise("blast", number, at)
+                # One blast, and four around it.
                 for east, north in ((0, 0), (90, 0), (-90, 0), (0, 90), (0, -90)):
                     x, y, z = at[0] + east, at[1] + north, at[2] + 20
                     land = self.rules.land
                     if land.height(*land.place(x, y)[:2]) * land.cell < z:
                         self.blasts.append([x, y, z, 0])
+
+    def shot(self, number: int, old: list[Any], new: list[Any]) -> None:
+        from mug_arena import GEAR, abilities
+
+        gear = abilities(self.state, 2 * TEAM)[1][number].tolist()
+        first = GEAR.index("shot_x")
+        x, y, z = new[:3]
+        hit = gear[GEAR.index("hit")]
+        self.shots.append([x, y, z + 68, *gear[first : first + 3], number, hit, 0])
+        self.noise("rifle", number, old[:3])
+
+    def show_hit(self, who: int, player: int, lost: list[float]) -> None:
+        from mug_arena import BODY, HEAD
+
+        # The shots of this step are the last ones.
+        mine = [
+            hit for *_, one, hit, _ in self.shots[self.old_shots :] if one == player
+        ]
+        if HEAD in mine:
+            self.head[who] = 30
+            self.noise("head", player, hears=player)
+        elif BODY in mine:
+            self.noise("hit", player, hears=player)
+        if HEAD in mine or BODY in mine:
+            self.hit[who] = 12
+
+    def happened(self, before: list[Any], now: list[Any]) -> None:
+        from mug_arena import CLIP, PLAYER
+
+        self.old_shots = len(self.shots)
+        super().happened(before, now)
+        clip, load = PLAYER.index("clip"), PLAYER.index("reload")
+        for number, (old, new) in enumerate(zip(before, now, strict=True)):
+            if new[load] > 0 >= old[load] and new[clip] < CLIP:
+                self.noise("swap", number, new[:3])
 
     def goals_changed(self, before: list[Any], now: list[Any]) -> None:
         from mug_arena import SPIKE
@@ -249,17 +305,19 @@ class SpikeArena(Arena):
         return SpikeMatch(people)
 
     def make_actions(self) -> Any:
-        return actions_of_a_person(use=spaces.Discrete(5), weapon=spaces.Discrete(3))
+        return actions_of_a_person(use=spaces.Discrete(7), weapon=spaces.Discrete(3))
 
 
 class SpikeDuel(Duel):
     """A match for two people. The person ``red`` attacks first."""
 
+    soldiers: ClassVar[dict[str, int]] = {"red": 0, "blue": TEAM}
+
     def make_match(self, people: list[int]) -> Any:
         return SpikeMatch(people)
 
     def action_space(self, agent: Any) -> Any:
-        return actions_of_a_person(use=spaces.Discrete(5), weapon=spaces.Discrete(3))
+        return actions_of_a_person(use=spaces.Discrete(7), weapon=spaces.Discrete(3))
 
 
 def spike_arena() -> Any:
@@ -275,9 +333,10 @@ def spike_duel() -> Any:
 def spike_controls(keys: Any, mouse: Any) -> dict[str, Any]:
     """Make the action of one frame from the keys and the mouse. ``use`` is what the
     hands do besides the weapon: 0 nothing, 1 the spike, 2 a smoke, 3 a grenade, 4 a
-    flash. ``weapon`` is 1 or 2 to take that one, and 0 to keep what is there."""
+    flash, 6 load the rifle. ``weapon`` is 1 or 2 to take that one, and 0 to
+    keep what is there."""
     use = 0
-    for number, key in ((4, "c"), (3, "e"), (2, "q"), (1, "f")):
+    for number, key in ((6, "r"), (4, "c"), (3, "e"), (2, "q"), (1, "f")):
         if key in keys:
             use = number
     weapon = 1 if "1" in keys else 2 if "2" in keys else 0
@@ -286,7 +345,7 @@ def spike_controls(keys: Any, mouse: Any) -> dict[str, Any]:
 
 def spike_scene(env: Any) -> dict[str, Any]:
     """Give what the picture needs."""
-    from mug_arena import FLYING, OPEN, READY, abilities
+    from mug_arena import FLYING, GEAR, OPEN, READY, abilities
 
     match, seen = env.match, moving_things(env)
     land = match.rules.land
@@ -296,14 +355,19 @@ def spike_scene(env: Any) -> dict[str, Any]:
         spike["at"] = seen["players"][int(spike["carrier"])]["at"]
     # A scripted player takes the healing gun when it heals.
     for one in seen["players"]:
-        one["weapon"] = 2 if one["healing"] >= 0 else 1
+        one["gun"] = "healer" if one["healing"] >= 0 else "rifle"
+        one["head"] = 0
     for who, number in enumerate(match.people):
         one = seen["players"][number]
-        one["weapon"] = match.weapon[who]
+        one["gun"] = "healer" if match.weapon[who] == 2 else "rifle"
+        one["head"] = match.head[who]
         gone = match.time - match.swapped[who]
         one["swap"] = max(0.0, 1 - gone / match.swap_frames)
     left, low = land.origin
-    throws, blind = abilities(match.state, 4)
+    throws, gear = abilities(match.state, 2 * TEAM)
+    for one, row in zip(seen["players"], gear.tolist(), strict=True):
+        for name in ("blind", "aid", "spread"):
+            one[name] = row[GEAR.index(name)]
     flying, smokes = [], []
     for number, (x, y, z, _, _, _, stage, seconds) in enumerate(throws.tolist()):
         if stage == FLYING:
@@ -316,8 +380,11 @@ def spike_scene(env: Any) -> dict[str, Any]:
         "flying": flying,
         "smokes": smokes,
         "pops": [(*land.place(*at), age) for *at, age in match.pops],
-        "blind": blind.tolist(),
-        "ready": (throws[:, 6] == READY).reshape(4, 3).tolist(),
+        "shots": [
+            (land.place(*one[:3]), land.place(*one[3:6]), *one[6:])
+            for one in match.shots
+        ],
+        "ready": (throws[:, 6] == READY).reshape(2 * TEAM, 3).tolist(),
         "blinks": match.time - match.beeped < 7,
         "sites": [land.place(*middle) for middle in land.middles],
         "grounds": [
@@ -337,7 +404,7 @@ def spike_scene(env: Any) -> dict[str, Any]:
 
 def draw_spike(surface: Any, seen: Any, me: Any, player: int) -> None:
     """Draw the spike, the signs over the sites, and the end of the fuse."""
-    spike, team = seen["spike"], player // 2
+    spike, team = seen["spike"], player // TEAM
     carrier, planted = int(spike["carrier"]), spike["planted"] > 0
     x, y, z = spike["at"]
     went_off = seen["winner"] == 0 and planted and spike["left"] <= 0
@@ -420,7 +487,7 @@ def draw_throws(surface: Any, seen: Any) -> None:
         surface.sphere(f"throw-{number}", at=(x, y, z + 0.1), radius=0.13, color=color)
         surface.sphere(
             f"glow-{number}", at=(x, y, z + 0.1), radius=0.2,
-            color=team_color(number // 6), alpha=0.45, glow=True,
+            color=team_color(number // (3 * TEAM)), alpha=0.45, glow=True,
         )  # fmt: skip
     for number, (x, y, z), left in seen["smokes"]:
         # It opens fast. Its edge is where the rules stop the sight: 4 cells.
@@ -449,6 +516,80 @@ def draw_throws(surface: Any, seen: Any) -> None:
             )  # fmt: skip
 
 
+def draw_bullets(surface: Any, seen: Any, watched: int) -> None:
+    """Draw the line of each shot, the fire at the rifle, and what it hit."""
+    for number, (start, end, player, hit, age) in enumerate(seen["shots"]):
+        x, y, z = start
+        away = max(0.1, math.dist(start, end))
+        way = [(b - a) / away for a, b in zip(start, end, strict=True)]
+        flat = max(0.01, math.hypot(way[0], way[1]))
+        # The rules fire from the eyes. The line starts at the end of the rifle.
+        mine = player == watched
+        tip, aside, down = (0.34, 0.065, 0.065) if mine else (1.0, 0.13, 0.12)
+        start = (
+            x + tip * way[0] + aside * way[1] / flat,
+            y + tip * way[1] - aside * way[0] / flat,
+            z + tip * way[2] - down,
+        )
+        color = team_color(player // TEAM)
+        if away > 1.5:
+            surface.beam(
+                f"bullet-{number}", start=start, end=end, width=0.012, color="#ffe9b0",
+                alpha=round(0.75 - 0.14 * age, 2),
+            )  # fmt: skip
+        if age < 2:
+            size = 0.013 if mine else 0.1
+            surface.sphere(
+                f"muzzle-{number}", at=start, radius=size, color="#ffd27a", glow=True
+            )
+        size, color = (0.05, "#d8cfbd") if hit == 0 else (0.12, color)
+        if hit == 2:
+            size, color = 0.24, "#ffd166"
+        surface.sphere(
+            f"hit-{number}", at=end, radius=size + 0.02 * age, color=color,
+            alpha=round(0.9 - 0.15 * age, 2), glow=hit == 2,
+        )  # fmt: skip
+
+
+def draw_aim(surface: Any, me: Any) -> None:
+    """Draw the cross in the middle. It is as wide as the shots go now. It is yellow for
+    a hit to the body, and red with corners for a hit to the head."""
+    if me["hurt"]:
+        for x, y, w, h in (
+            (0, 0, 0.06, 1), (0.94, 0, 0.06, 1), (0, 0, 1, 0.1), (0, 0.9, 1, 0.1),
+        ):  # fmt: skip
+            surface.rect(x=x, y=y, w=w, h=h, color="#c1121f", alpha=0.02 * me["hurt"])
+    if me["health"] <= 0:
+        return
+    head = me["head"] > 0
+    main = "#ff4b2e" if head else "#ffd166" if me["hit"] else "#ffffff"
+    # The picture shows 75 degrees from the bottom to the top.
+    wide = 0.006 + math.tan(0.003 + me["spread"]) / (2 * math.tan(math.radians(37.5)))
+    wide = 0.006 if me["gun"] == "healer" else wide
+    for thick, long, color in ((0.0052, 0.0165, INK), (0.0028, 0.0145, main)):
+        for way in (-1, 1):
+            middle = way * (wide + 0.00725)
+            surface.rect(
+                x=0.5 + (middle - long / 2) * 9 / 16, y=0.5 - thick / 2,
+                w=long * 9 / 16, h=thick, color=color, alpha=0.9,
+            )  # fmt: skip
+            surface.rect(
+                x=0.5 - thick * 9 / 32, y=0.5 + middle - long / 2,
+                w=thick * 9 / 16, h=long, color=color, alpha=0.9,
+            )  # fmt: skip
+    if head:
+        for east in (-1, 1):
+            for north in (-1, 1):
+                points = [
+                    (0.5 + east * a * 9 / 16, 0.5 + north * b)
+                    for a, b in ((0.02, 0.024), (0.024, 0.02), (0.045, 0.045))
+                ]
+                surface.polygon(points=points, color=main)
+        surface.text(text="HEADSHOT", x=0.53, y=0.47, font_size=22, color=main)
+    elif me["hit"]:
+        surface.text(text="HIT", x=0.53, y=0.47, font_size=18, color=main)
+
+
 def draw_sightless(surface: Any, seen: Any, watched: int) -> None:
     """Cover the picture when the eyes are in a smoke, or blind after a flash."""
     x, y, z = seen["players"][watched]["at"]
@@ -458,7 +599,7 @@ def draw_sightless(surface: Any, seen: Any, watched: int) -> None:
             alpha = round(min(1, (4.3 - away) / 0.3) * 0.96, 2)
             surface.rect(x=0, y=0, w=1, h=1, color=SMOKE_COLOR, alpha=alpha)
     # One bright moment that gets weaker, and nothing that blinks.
-    left = seen["blind"][watched]
+    left = seen["players"][watched]["blind"]
     if left > 0 and seen["players"][watched]["health"] > 0:
         alpha = round(min(1, left / 0.9) * 0.97, 2)
         surface.rect(x=0, y=0, w=1, h=1, color="#f1ede0", alpha=alpha)
@@ -477,9 +618,20 @@ def draw_hands(surface: Any, seen: Any, player: int) -> None:
         surface.text(text=key, x=x + 0.019, y=0.915, font_size=24, color=color)
         at = x + 0.026 - 0.0036 * len(name)
         surface.text(text=name, x=at, y=0.94, font_size=11, color=color)
-    # The two weapons, over the rockets. The one in the hands is bright.
-    for number, name in ((1, "ROCKETS"), (2, "HEAL")):
-        x, held = 0.83 + 0.072 * (number - 1), me["weapon"] == number
+    # The rounds in the rifle, or that it loads.
+    panel(surface, 0.83, 0.86, 0.14, 0.09, team_color(me["team"]))
+    loads = me["reload"] > 0
+    text = "LOADS" if loads else f"{me['clip']:.0f}"
+    size = 26 if loads else 44
+    surface.text(text=text, x=0.845, y=0.93, font_size=size, color=CREAM)
+    for shot in range(25):
+        color = CREAM if shot < me["clip"] and not loads else INK
+        x, y = 0.905 + 0.011 * (shot % 5), 0.877 + 0.0125 * (shot // 5)
+        surface.rect(x=x, y=y, w=0.007, h=0.008, color=color)
+    # The two weapons. The one in the hands is bright.
+    for number, name in ((1, "RIFLE"), (2, f"HEAL {me['aid']:.0f}")):
+        x = 0.83 + 0.072 * (number - 1)
+        held = (me["gun"] == "healer") == (number == 2)
         panel(surface, x, 0.8, 0.068, 0.036, CREAM if held else "#5b4a3c")
         color = INK if held else CREAM
         surface.text(
@@ -514,13 +666,15 @@ def draw_plan(surface: Any, seen: Any, player: int) -> None:
         surface.polygon(
             points=ring_of(across, down, size), color=SMOKE_COLOR, alpha=0.8
         )
-    team, spike = player // 2, seen["spike"]
+    team, spike = player // TEAM, seen["spike"]
     if team == 0 or spike["planted"]:
         across, down = at(*spike["at"][:2])
         color = "#ff4b2e" if spike["planted"] else "#ffd166"
         surface.polygon(points=ring_of(across, down, 0.017), color=INK)
         surface.polygon(points=ring_of(across, down, 0.014), color=color)
-    for number in (team * 2 + 1, team * 2):
+    # The person is last, on top of the others.
+    mates = [one for one in range(team * TEAM, team * TEAM + TEAM) if one != player]
+    for number in (*mates, player):
         one = seen["players"][number]
         if one["health"] <= 0:
             continue
@@ -551,29 +705,29 @@ def draw_top(surface: Any, seen: Any, player: int) -> None:
         surface.polygon(points=ring_of(0.5, 0.056, 0.009), color=CREAM)
     else:
         draw_clock(surface, max(0, math.ceil(spike["left"])))
-    team = player // 2
+    team = player // TEAM
     # The people change sides, and their score goes with them.
     group = team if seen["round"] < ROUNDS // 2 else 1 - team
     for side, x in ((team, 0.41), (1 - team, 0.55)):
         won = seen["score"][group if side == team else 1 - group]
         panel(surface, x, 0.025, 0.04, 0.062, team_color(side))
         surface.text(text=str(won), x=x + 0.0125, y=0.071, font_size=28, color=CREAM)
-        for place in range(2):
-            lives = seen["players"][2 * side + place]["health"] > 0
-            at = x + 0.002 + 0.02 * place
-            surface.rect(x=at, y=0.1, w=0.016, h=0.012, color=INK)
+        for place in range(TEAM):
+            lives = seen["players"][TEAM * side + place]["health"] > 0
+            at = x + 0.0084 * place
+            surface.rect(x=at, y=0.1, w=0.0066, h=0.014, color=INK)
             if lives:
                 color = team_color(side)
-                surface.rect(x=at + 0.001, y=0.102, w=0.014, h=0.008, color=color)
+                surface.rect(x=at + 0.001, y=0.102, w=0.0046, h=0.01, color=color)
 
 
 def draw_work(surface: Any, seen: Any, player: int, watched: int) -> None:
     """Draw what the person can do with the spike now, or how far it is. A person who
-    is down sees how far their partner is."""
+    is down sees how far a teammate is."""
     spike, me = seen["spike"], seen["players"][watched]
     if seen["winner"] >= 0 or me["health"] <= 0:
         return
-    planted, team = spike["planted"] > 0, player // 2
+    planted, team = spike["planted"] > 0, player // TEAM
     if spike["user"] == watched:
         panel(surface, 0.38, 0.66, 0.24, 0.05, INK)
         wide = 0.236 * min(1, spike["progress"])
@@ -610,7 +764,7 @@ def draw_work(surface: Any, seen: Any, player: int, watched: int) -> None:
 
 def draw_words(surface: Any, seen: Any, player: int, watched: int) -> None:
     """Draw how a round starts and ends, and what a person sees who is down."""
-    spike, team, winner = seen["spike"], player // 2, seen["winner"]
+    spike, team, winner = seen["spike"], player // TEAM, seen["winner"]
     large, small, color = "", "", team_color(team)
     if winner >= 0:
         if winner == 0:
@@ -638,7 +792,7 @@ def draw_words(surface: Any, seen: Any, player: int, watched: int) -> None:
     elif seen["players"][player]["health"] <= 0:
         words = "You are down until the next round"
         if watched != player:
-            words += ". You see what your partner sees"
+            words += ". You see what a teammate sees"
         wide = 0.0083 * len(words) + 0.03
         panel(surface, 0.5 - wide / 2, 0.84, wide, 0.05, INK)
         at = 0.5 - wide / 2 + 0.015
@@ -654,23 +808,24 @@ def draw_words(surface: Any, seen: Any, player: int, watched: int) -> None:
 
 def spike_render(surface: Any, step: Any) -> None:
     """Draw the match through the eyes of the person. A person who is down sees what
-    the partner sees."""
+    a teammate sees."""
     seen, player = step.info["scene"], step.info["player"]
     players = seen["players"]
-    mate = player // 2 * 4 + 1 - player  # the other player of the team
-    is_down = players[player]["health"] <= 0 < players[mate]["health"]
-    watched = mate if is_down else player
+    first = player // TEAM * TEAM
+    lives = [one for one in range(first, first + TEAM) if players[one]["health"] > 0]
+    watched = player if player in lives or not lives else lives[0]
     me = players[watched]
     works = seen["spike"]["user"] == player
     draw_world(surface, seen, player, "pd_split", watched=watched, hands=not works)
     draw_throws(surface, seen)
+    draw_bullets(surface, seen, watched)
     draw_spike(surface, seen, me, player)
     draw_sightless(surface, seen, watched)
-    draw_sight(surface, players[player])
+    draw_aim(surface, players[player])
     draw_plan(surface, seen, player)
     draw_top(surface, seen, player)
     draw_work(surface, seen, player, watched)
-    draw_body(surface, players[player], player)
+    draw_health(surface, players[player], HEALTH)
     if players[player]["health"] > 0:
         draw_hands(surface, seen, player)
     # The browser gets a model when it is drawn for the first time. These wait far under

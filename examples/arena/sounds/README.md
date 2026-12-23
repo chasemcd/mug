@@ -6,6 +6,8 @@ them to the public domain (CC0), so no credit is necessary. We cut and mixed the
 | File | Made from |
 | --- | --- |
 | `blast` | A cannon and a bang, also at a lower pitch, from [25 CC0 bang / firework SFX](https://opengameart.org/content/25-cc0-bang-firework-sfx) by rubberduck, thunder from [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) by rubberduck, a low explosion from [Sci-fi Sounds](https://opengameart.org/content/sci-fi-sounds) by Kenney |
+| `rifle` | A shot and a bang from the same bangs |
+| `head` | [Point bell](https://opengameart.org/content/point-bell) by HaelDB at a higher pitch, metal from [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) by rubberduck |
 | `shot` | A cannon from the same bangs, air from [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) by rubberduck |
 | `bricks` | [Lego Bricks](https://opengameart.org/content/lego-bricks) by zq, and one of the bangs |
 | `step0` to `step5` | Steps on stone, left and right, from [Fantozzi's Footsteps](https://opengameart.org/content/fantozzis-footsteps-grasssand-stone) |
