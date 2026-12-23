@@ -54,7 +54,7 @@ from mug.app import build_study_app
 from mug.content import Game, Study
 from mug.content import Page as ContentPage
 from mug.game.browser_mesh import BrowserMeshSpec
-from mug.game.browser_mesh_driver import CAPTURE_SCHEMA
+from mug.game.browser_mesh_driver import CAPTURE_SCHEMA, unpacked
 from mug.game.determinism import state_hash
 from mug.gateway import Gateway
 from mug.kernel import PrincipalRef
@@ -520,12 +520,8 @@ def sent_inputs(texts: Sequence[str]) -> dict[str, dict[int, int]]:
     peer that contradicted itself would be a fault in its own right.
     """
     inputs: dict[str, dict[int, int]] = {}
-    for text in texts:
-        try:
-            packet = json.loads(text)
-        except ValueError:
-            continue
-        if not isinstance(packet, dict) or packet.get("kind") != "input":
+    for packet in [packet for text in texts for packet in unpacked(text)]:
+        if packet.get("kind") != "input":
             continue
         sender = str(packet["sender"])
         schedule = inputs.setdefault(sender, {})

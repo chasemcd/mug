@@ -35,7 +35,7 @@ from starlette.testclient import WebSocketTestSession
 from examples.tandem.browser_mesh_env import tandem_mesh_spec
 from mug.app import build_study_app
 from mug.game.browser_mesh import BrowserMeshSpec, mesh_run_config
-from mug.game.browser_mesh_driver import MeshDriver, boot_mesh_driver
+from mug.game.browser_mesh_driver import MeshDriver, boot_mesh_driver, unpacked
 from mug.gateway import Gateway
 from mug.kernel import PrincipalRef
 from mug.launch import provision_launch_ticket
@@ -454,7 +454,9 @@ def run_room_mesh(
             action = script[tick] if tick < len(script) else 0
             window = link.silent.get(sender)
             hidden = window is not None and window[0] <= tick < window[1]
-            for text in drivers[sender].tick(action):
+            sent = drivers[sender].tick(action)
+            # One by one, so that the link can lose an input and keep a hash.
+            for text in [json.dumps(one) for some in sent for one in unpacked(some)]:
                 for receiver in handles:
                     if receiver == sender:
                         continue

@@ -34,7 +34,13 @@ from mug.game.browser_mesh import (
     mesh_run_config,
     verify_mesh_capture,
 )
-from mug.game.browser_mesh_driver import MeshDriver, MeshDriverError, boot_mesh_driver
+from mug.game.browser_mesh_driver import (
+    MeshDriver,
+    MeshDriverError,
+    boot_mesh_driver,
+    packed,
+    unpacked,
+)
 
 _ROOM = "room_019b6000000000000000000000A"
 
@@ -114,6 +120,11 @@ def build_drivers(
     }
 
 
+def _one_by_one(texts: Sequence[str]) -> list[str]:
+    """Return each packet of these messages as a message of its own."""
+    return [json.dumps(packet) for text in texts for packet in unpacked(text)]
+
+
 def run_browser_mesh(
     *,
     handles: Sequence[str],
@@ -148,7 +159,8 @@ def run_browser_mesh(
             action = script[tick] if tick < len(script) else 0
             window = link.silent.get(sender)
             hidden = window is not None and window[0] <= tick < window[1]
-            for text in drivers[sender].tick(action):
+            # One by one, so that the link can lose an input and keep a hash.
+            for text in _one_by_one(drivers[sender].tick(action)):
                 held = json.loads(text)["kind"] == "input" or link.lose_every_kind
                 for receiver in peers:
                     if receiver == sender:
@@ -302,7 +314,7 @@ def test_a_lost_state_hash_does_not_stop_the_agreed_frames() -> None:
     for _ in range(30):
         for sender, other in ((first, second), (second, first)):
             name = handles[0] if sender is first else handles[1]
-            for text in sender.tick(1):
+            for text in _one_by_one(sender.tick(1)):
                 if json.loads(text).get("frame_number") != 5:
                     other.receive(name, text)
     for driver in (first, second):
@@ -515,6 +527,36 @@ def test_a_message_that_is_not_an_object_is_refused() -> None:
 
     with pytest.raises(MeshDriverError, match="not an object"):
         drivers[handles[0]].receive(handles[1], "[1,2]")
+
+
+def test_the_packets_of_one_frame_go_out_as_one_small_message() -> None:
+    """A message holds all the packets of the frame, and is smaller than they are."""
+    handles, _ = _two()
+    first, second = build_drivers(handles).values()
+    for _ in range(20):
+        (text,) = first.tick(1)
+        second.receive(handles[0], text)
+        (answer,) = second.tick(2)
+        first.receive(handles[1], answer)
+    packets = unpacked(text)
+    assert [one["kind"] for one in packets] == ["input", "hash"]
+    assert len(text) < 0.8 * sum(len(json.dumps(one)) for one in packets)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        packed([{"kind": "x", "text": "a" * 70_000}]),  # too much when it is unpacked
+        packed([{"kind": "x"}])[:-12] + '"}',  # cut off
+        '{"zip":"not base64!"}',
+        '{"zip":7}',
+        packed([[1, 2]]),  # type: ignore[list-item]
+    ],
+)
+def test_a_packed_message_that_is_not_right_is_refused(text: str) -> None:
+    handles, _ = _two()
+    with pytest.raises(MeshDriverError):
+        build_drivers(handles)[handles[0]].receive(handles[1], text)
 
 
 def test_an_unknown_packet_kind_is_refused() -> None:

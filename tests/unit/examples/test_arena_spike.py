@@ -5,6 +5,7 @@ These modules use ASD-STE100 Simplified Technical English.
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -327,6 +328,50 @@ def test_a_person_sees_a_hit_to_the_head_and_one_to_the_body(game: Any) -> None:
         for _ in range(40):
             game.step(STILL)
         assert not {"HIT", "HEADSHOT"} & set(words(game, info)) and not game.match.shots
+
+
+def test_a_shot_goes_where_the_screen_shows_it_also_next_to_a_wall(game: Any) -> None:
+    """The screen keeps each player away from the walls, so the rules must do it too. If
+    not, a bullet starts at another place than the eyes and stops at a corner."""
+    game.match.scripted = lambda: np.zeros((ALL, 7), np.float32)
+    game.reset()
+    land = game.match.rules.land
+    walls = np.argwhere((land.floor[1:, :] > 1e4) & (land.floor[:-1, :] < 1e4))
+    for row, column in walls[:: len(walls) // 20].tolist():
+        left, low = land.origin
+        at = (left + (column + 0.5) * land.cell, low + (row + 0.98) * land.cell)
+        put(game, 0, (*at, float(land.floor[row, column])))
+        game.step(STILL)
+        game.step(STILL)
+        real = parts(game.match.state, ALL)[0][0, :3].tolist()
+        drawn = spike_scene(game)["players"][0]["at"]
+        assert drawn == pytest.approx(land.place(*real), abs=1e-3)
+
+
+def test_a_defender_sees_how_far_a_defuse_is(game: Any) -> None:
+    """A bar for the own defuse, for the half that is kept, and for a teammate."""
+    game.reset()
+    commands = np.zeros((ALL, 7), np.float32)
+    game.match.scripted = lambda: commands
+    game.match.first_people = game.match.people = [TEAM]
+    x, y, z = game.match.rules.land.middles[0]
+    put(game, TEAM, (x, y, z))
+    put(game, TEAM + 1, (x + 60, y, z))
+    parts(game.match.state, ALL)[2][:7] = [-1, x + 30, y, z, 1, -1, 0]
+    info = {"player": TEAM}
+    for _ in range(60 * 4):
+        game.step(STILL | {"use": 1})
+    drawn = words(game, info)
+    assert "DEFUSING" in drawn and any(re.fullmatch(r"3\.[0-2] s", w) for w in drawn)
+    for _ in range(3):
+        game.step(STILL)
+    assert {"HALF DONE: HOLD F", "3.5 s"} <= set(words(game, info))
+    commands[TEAM + 1, 6] = 1
+    for _ in range(3):
+        game.step(STILL | {"use": 1} if _ else STILL)
+    assert "A TEAMMATE DEFUSES" in words(game, info)
+    # The attackers are not told.
+    assert not [w for w in words(game, {"player": 0}) if "DEFUS" in w]
 
 
 def test_the_rifle_loads_and_a_person_hears_it(game: Any) -> None:

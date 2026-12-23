@@ -99,6 +99,7 @@ everyone."""
 ROUNDS = 4
 TEAM = 5  # players of one team
 FUSE = 45  # seconds from the plant to the end, as in the rules
+PLANT, DEFUSE = 4, 7  # seconds of work, as in the rules
 # The scripted players go to site B in these rounds, and to site A in the others.
 OTHER_SITE = (1, 2)
 # In these rounds more of the scripted defenders wait at site B. So they are right in
@@ -742,6 +743,25 @@ def draw_top(surface: Any, seen: Any, player: int) -> None:
                 surface.rect(x=at + 0.001, y=0.102, w=0.0046, h=0.01, color=color)
 
 
+def draw_progress(surface: Any, word: str, spike: Any, y: float = 0.59) -> None:
+    """Draw how far a plant or a defuse is, and how many seconds are left of it. ``y``
+    is the top of the bar."""
+    planted, done = spike["planted"] > 0, min(1, spike["progress"])
+    x, wide = 0.35, 0.3
+    color = "#4cc9f0" if planted else "#ffb629"
+    panel(surface, x, y, wide, 0.1, INK)
+    surface.text(text=word, x=x + 0.012, y=y + 0.042, font_size=20, color=CREAM)
+    left = f"{(1 - done) * (DEFUSE if planted else PLANT):.1f} s"
+    surface.text(text=left, x=x + wide - 0.05, y=y + 0.042, font_size=20, color=color)
+    x, y, wide = x + 0.012, y + 0.056, wide - 0.024
+    surface.rect(x=x, y=y, w=wide, h=0.032, color="#5a4a42")
+    surface.rect(x=x, y=y, w=wide * done, h=0.032, color=color)
+    if planted:  # the first half is kept when the player lets go
+        surface.rect(
+            x=x + wide / 2 - 0.0015, y=y - 0.006, w=0.003, h=0.044, color=CREAM
+        )
+
+
 def draw_work(surface: Any, seen: Any, player: int, watched: int) -> None:
     """Draw what the person can do with the spike now, or how far it is. A person who
     is down sees how far a teammate is."""
@@ -749,15 +769,13 @@ def draw_work(surface: Any, seen: Any, player: int, watched: int) -> None:
     if seen["winner"] >= 0 or me["health"] <= 0:
         return
     planted, team = spike["planted"] > 0, player // TEAM
-    if spike["user"] == watched:
-        panel(surface, 0.38, 0.66, 0.24, 0.05, INK)
-        wide = 0.236 * min(1, spike["progress"])
-        color = "#3b7f9e" if planted else "#b87a10"
-        surface.rect(x=0.382, y=0.664, w=wide, h=0.042, color=color)
-        if planted:  # from here on, the first half is kept
-            surface.rect(x=0.4995, y=0.664, w=0.001, h=0.042, color=CREAM)
-        word = "DEFUSING" if planted else "PLANTING"
-        surface.text(text=word, x=0.463, y=0.694, font_size=20, color=CREAM)
+    user = int(spike["user"])
+    if user == watched:
+        draw_progress(surface, "DEFUSING" if planted else "PLANTING", spike)
+        return
+    if user >= 0 and user // TEAM == team:  # only one player at a time can do it
+        word = "A TEAMMATE DEFUSES" if planted else "A TEAMMATE PLANTS"
+        draw_progress(surface, word, spike, y=0.15)  # not where the person aims
         return
     if watched != player:
         return
@@ -765,7 +783,10 @@ def draw_work(surface: Any, seen: Any, player: int, watched: int) -> None:
     word = ""
     if team == 1 and planted:
         near = math.dist((x, y), spike["at"][:2]) < 2 and abs(z - spike["at"][2]) < 2
-        word = "Hold F to defuse" if near else ""
+        if near and spike["progress"] > 0:
+            draw_progress(surface, "HALF DONE: HOLD F", spike)
+        elif near:
+            word = "Hold F to defuse"
     elif spike["carrier"] == player:
         on_site = any(
             left <= x <= right and low <= y <= high and abs(z - site[2]) < 2.5

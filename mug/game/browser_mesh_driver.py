@@ -25,7 +25,9 @@ the mesh reports a disputed frame rather than a silently split record.
 
 from __future__ import annotations
 
+import base64
 import json
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
@@ -54,6 +56,10 @@ CAPTURE_VERSION = 1
 # The largest part of a capture, as text. The API-09 submission carries at most
 # 1 MiB, and a part stops well under it.
 _PART_BYTES = 500_000
+
+# The largest packets of one frame, as text. A peer is another person's computer, so
+# what it sends must not grow without end when it is unpacked.
+_MESSAGE_BYTES = 65_536
 
 # A peer that is in front of another one waits one frame at the most in this many.
 _FRAMES_BETWEEN_WAITS = 8
@@ -123,6 +129,38 @@ def _frame_of(result: object) -> ReplicaFrame:
     raise MeshDriverError("a replica step must return a tuple of values")
 
 
+def packed(packets: Sequence[Mapping[str, Any]]) -> str:
+    """Return the packets of one frame as one message, made small.
+
+    A packet repeats the last inputs, so most of its text is there many times. The
+    messages of ten people were 5.4 Mbit/s for each person, and are 1.9 like this.
+    """
+    text = json.dumps(packets, separators=(",", ":"))
+    small = base64.b64encode(zlib.compress(text.encode())).decode()
+    return json.dumps({"zip": small}, separators=(",", ":"))
+
+
+def unpacked(text: str) -> list[dict[str, Any]]:
+    """Return the packets of one message: a ``packed`` one, or one plain packet."""
+    try:
+        loaded: Any = json.loads(text)
+        if isinstance(loaded, dict) and "zip" in loaded:
+            small = base64.b64decode(cast("Any", loaded["zip"]), validate=True)
+            unzip = zlib.decompressobj()
+            plain = unzip.decompress(small, _MESSAGE_BYTES)
+            if not unzip.eof:
+                raise MeshDriverError("a peer message is too large or cut off")
+            loaded = json.loads(plain)
+        else:
+            loaded = [loaded]
+    except (ValueError, TypeError, zlib.error) as error:
+        raise MeshDriverError("a peer message is not valid json") from error
+    packets: list[Any] = cast("Any", loaded) if isinstance(loaded, list) else [None]
+    if not all(isinstance(one, dict) for one in packets):
+        raise MeshDriverError("a peer message is not an object")
+    return packets
+
+
 class MeshDriver:
     """Drive one peer's engine over a browser's data channels, one frame a call.
 
@@ -188,13 +226,7 @@ class MeshDriver:
         packet's own sender against that name, so a peer cannot speak for another
         peer over its own channel.
         """
-        try:
-            loaded: Any = json.loads(text)
-        except ValueError as error:
-            raise MeshDriverError("a peer message is not valid json") from error
-        if not isinstance(loaded, dict):
-            raise MeshDriverError("a peer message is not an object")
-        self._pending.append((remote_actor_id, cast("dict[str, Any]", loaded)))
+        self._pending += [(remote_actor_id, packet) for packet in unpacked(text)]
 
     # -- the start agreement ---------------------------------------------------
 
@@ -244,7 +276,7 @@ class MeshDriver:
         end_packet = self._engine.announce_end()
         if end_packet is not None:
             outbound.append(encode_end(end_packet))
-        return [json.dumps(message, separators=(",", ":")) for message in outbound]
+        return [packed(outbound)] if outbound else []
 
     # -- the per-frame call ----------------------------------------------------
 
@@ -301,7 +333,7 @@ class MeshDriver:
         end_packet = self._engine.announce_end()
         if end_packet is not None:
             outbound.append(encode_end(end_packet))
-        return [json.dumps(message, separators=(",", ":")) for message in outbound]
+        return [packed(outbound)] if outbound else []
 
     def _input_message(self, packet: InputPacket) -> dict[str, Any]:
         """Encode one input packet, with the guess and the lead of this peer."""
@@ -513,4 +545,6 @@ __all__ = [
     "MeshDriverError",
     "MeshRunConfig",
     "boot_mesh_driver",
+    "packed",
+    "unpacked",
 ]
