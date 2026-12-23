@@ -107,6 +107,27 @@ class Bot:
     controller: SeatActionSource
 
 
+@dataclass(frozen=True)
+class Lobby:
+    """People choose their own team before the match, and give themselves a name.
+
+    ``Lobby({"Red": ["red-1", "red-2"], "Blue": ["blue-1", "blue-2"]})`` names each
+    team and the agents of the environment that play in it. Each person writes a
+    nickname, sees who else is there, and presses "Ready". The match starts when
+    each seat has a person and each person is ready. The nickname is the name that
+    the other people see in the lobby and in each conversation of the study after it.
+
+    With no ``Lobby``, MUG chooses the group and the teams itself.
+
+    ``team_chat``
+        ``True`` to let only the team of a person read what they write during the
+        match. The game must have ``chat=``. In the lobby everybody reads it.
+    """
+
+    teams: Mapping[str, Sequence[Any]]
+    team_chat: bool = False
+
+
 # One player of a game activity, and the seating that says which agent each plays.
 #
 # The seating is a map, never a list. Which agent somebody plays is a study's most
@@ -126,6 +147,7 @@ Seating = Mapping[Any, Seat]
 __all__ = [
     "Bot",
     "Human",
+    "Lobby",
     "Model",
     "Seat",
     "Seating",

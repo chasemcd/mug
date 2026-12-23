@@ -1017,6 +1017,10 @@ h3 {
 
 /* -- channels ----------------------------------------------------------- */
 
+.channels[hidden] {
+  display: none;
+}
+
 .channels {
   max-width: var(--thread);
   margin: 0 auto 1.3rem;
@@ -1231,6 +1235,127 @@ h3 {
 .pane__foot {
   padding: 0.6rem;
   border-top: 1px solid var(--line);
+}
+
+/* -- the lobby before a match ------------------------------------------- */
+
+/* Nothing plays yet, so no pane has the keys of a game. */
+.panes--lobby .pane__head .pane__badge {
+  display: none;
+}
+
+.lobby {
+  display: grid;
+  gap: 1.1rem;
+  width: 100%;
+  max-width: 40rem;
+  margin: 0 auto;
+}
+
+.lobby p {
+  margin: 0;
+}
+
+.lobby__line,
+.lobby__head,
+.lobby__foot,
+.lobby__person {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.lobby__line {
+  margin-top: 0.45rem;
+}
+
+.lobby__line input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 0.55rem 0.8rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+}
+
+.lobby__problem {
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.lobby__problem:empty {
+  display: none;
+}
+
+.lobby__teams {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 1rem;
+}
+
+.lobby__team {
+  padding: 0.9rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+}
+
+.lobby__head {
+  justify-content: space-between;
+}
+
+.lobby__head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.lobby__list {
+  list-style: none;
+  margin: 0.6rem 0 0.8rem;
+  padding: 0;
+}
+
+.lobby__list--row {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1.5rem;
+}
+
+.lobby__person {
+  min-height: 2rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.lobby__list--row .lobby__person {
+  border: 0;
+}
+
+.lobby__person--free {
+  color: var(--ink-faint);
+}
+
+.lobby__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lobby__person--you .lobby__name {
+  font-weight: 700;
+}
+
+.lobby__you {
+  color: var(--ink-quiet);
+  font-size: 0.8125rem;
+}
+
+.lobby__ready {
+  margin-left: auto;
+  color: #14703f;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 /* -- reading and answering ---------------------------------------------- */

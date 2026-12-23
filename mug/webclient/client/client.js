@@ -18,7 +18,7 @@ import { createRenderer } from './renderer.js';
 import { ParticipantSession, } from './session.js';
 import { idempotencyKey } from './wire.js';
 import { stillMouse, playBrowserEpisode, preloadBrowserGame, screenFrame, } from './browserGame.js';
-import { clearKeepingHead, paneBody, renderChat, renderWorkspace, renderPanes, renderComparison, renderComplete, renderInterval, renderContent, renderForm, } from './ui.js';
+import { clearKeepingHead, paneBody, renderChat, renderWorkspace, renderPanes, renderComparison, renderLobby, renderComplete, renderInterval, renderContent, renderForm, } from './ui.js';
 /**
  * How large a picture is when the study says nothing: what every game was drawn
  * at before a study could say how large its own picture is.
@@ -176,6 +176,8 @@ export class ParticipantClient {
         this.lockMouse = null;
         // What covers a peer game until every player is here.
         this.waitingCover = null;
+        // The lobby on the screen, and the match that starts after it.
+        this.lobby = null;
         // The two panes of a composed activity, or null when the activity is one screen.
         this.panes = null;
         this.inputMode = 'server';
@@ -308,6 +310,12 @@ export class ParticipantClient {
                     this.chatSeat = frame.seat;
                     (_b = this.chat) === null || _b === void 0 ? void 0 : _b.channels(this.chatChannels, frame.seat);
                 },
+                onLobby: (frame) => {
+                    var _a, _b;
+                    (_a = this.lobby) === null || _a === void 0 ? void 0 : _a.screen.show(frame);
+                    // Everybody who writes has a name.
+                    (_b = this.chat) === null || _b === void 0 ? void 0 : _b.hold(frame.me.name === '', 'Write a nickname first');
+                },
                 onComparisonOptions: (frame) => { var _a; return (_a = this.comparison) === null || _a === void 0 ? void 0 : _a.present(frame); },
                 onComparisonError: (frame) => {
                     var _a;
@@ -324,6 +332,12 @@ export class ParticipantClient {
                     if (this.p2pEdge === null) {
                         this.report('error: P2P bootstrap reached a client without a mesh edge', false);
                         return;
+                    }
+                    // The first frame of the match is the end of the lobby.
+                    if (this.lobby !== null) {
+                        const { then } = this.lobby;
+                        this.lobby = null;
+                        this.mountPeerGame(then);
                     }
                     this.p2pEdge.receive(frame, {
                         socketEpoch,
@@ -397,6 +411,7 @@ export class ParticipantClient {
             this.chat = null;
             this.chatChannels = [];
             this.panes = null;
+            this.lobby = null;
             // The activity is over, so the round it could still mount is over with it.
             this.playing = null;
             if (this.renderer) {
@@ -413,7 +428,7 @@ export class ParticipantClient {
             renderContent(this.config.app, delivery, (answers) => this.advance(answers), this.assets);
         }
         else if (delivery.kind === 'game' && delivery.mode === 'peer') {
-            void this.startPeerGame(delivery);
+            this.startPeerGame(delivery);
         }
         else if (delivery.kind === 'workspace') {
             this.workspace = renderWorkspace(this.config.app, (text) => this.session.sendDoc(text));
@@ -859,6 +874,23 @@ export class ParticipantClient {
             this.chat.channels(this.chatChannels, this.chatSeat);
         }
     }
+    // The two panes of a game with a conversation beside it, with the conversation in
+    // its place and the game's pane empty.
+    mountPanes(delivery) {
+        var _a, _b, _c, _d;
+        const panes = renderPanes(this.config.app, (_b = (_a = delivery.chat) === null || _a === void 0 ? void 0 : _a.placement) !== null && _b !== void 0 ? _b : 'beside', () => {
+            this.releaseKeys();
+            // A person who writes needs the pointer, and must not turn the view.
+            if (document.pointerLockElement !== null) {
+                document.exitPointerLock();
+            }
+        }, delivery.plays !== false, delivery.writes !== false, 
+        // Tab goes back to the game, and the mouse with it.
+        () => { var _a; return (_a = this.lockMouse) === null || _a === void 0 ? void 0 : _a.call(this); });
+        this.panes = panes;
+        this.startChat(panes.chat, delivery.writes !== false, (_d = (_c = delivery.chat) === null || _c === void 0 ? void 0 : _c.icons) !== null && _d !== void 0 ? _d : {});
+        return panes;
+    }
     // One activity that is a game and a conversation at once. The conversation is
     // mounted first, so a message that arrives while the countdown is still running
     // has somewhere to land.
@@ -870,11 +902,8 @@ export class ParticipantClient {
     // the participant would read "you can carry on the same conversation" on the
     // rest screen and then watch it disappear.
     async startComposed(delivery, again = false) {
-        var _a, _b, _c, _d;
         if (!again || !this.panes) {
-            const placement = (_b = (_a = delivery.chat) === null || _a === void 0 ? void 0 : _a.placement) !== null && _b !== void 0 ? _b : 'beside';
-            this.panes = renderPanes(this.config.app, placement, () => this.releaseKeys(), delivery.plays !== false, delivery.writes !== false);
-            this.startChat(this.panes.chat, delivery.writes !== false, (_d = (_c = delivery.chat) === null || _c === void 0 ? void 0 : _c.icons) !== null && _d !== void 0 ? _d : {});
+            this.mountPanes(delivery);
         }
         if (delivery.mode === 'browser') {
             await this.startBrowserGame(delivery);
@@ -899,19 +928,47 @@ export class ParticipantClient {
     }
     // The mesh is driven by the transport, not by the flow: this only prepares the
     // canvas and the keys, and the executor plays when the room starts.
-    async startPeerGame(delivery) {
+    startPeerGame(delivery) {
+        var _a;
+        if (((_a = delivery.manifest) === null || _a === void 0 ? void 0 : _a.mode) === 'peer') {
+            this.startMeshPreload(delivery.manifest);
+        }
+        const panes = delivery.chat ? this.mountPanes(delivery) : null;
+        if (delivery.lobby !== true) {
+            this.mountPeerGame(delivery);
+            return;
+        }
+        let host;
+        if (panes !== null) {
+            panes.inLobby(true);
+            host = paneBody(panes.game);
+        }
+        else {
+            this.config.app.innerHTML = '';
+            host = document.createElement('div');
+            host.className = 'sheet';
+            this.config.app.appendChild(host);
+        }
+        const screen = renderLobby(host, (change) => this.session.sendLobby(change));
+        this.lobby = { screen, then: delivery };
+        this.report('in the lobby', true);
+    }
+    mountPeerGame(delivery) {
+        var _a;
         this.inputMode = 'browser';
+        (_a = this.panes) === null || _a === void 0 ? void 0 : _a.inLobby(false);
         this.mountCanvas(delivery.caption, delivery.size);
         const manifest = delivery.manifest;
         if (manifest && manifest.mode === 'peer') {
-            this.startMeshPreload(manifest);
             this.tapped = manifest.input_mode === 'single_keystroke' ? manifest : null;
             if (manifest.controls && this.fitting) {
                 this.takeMouse(this.fitting.canvas);
             }
         }
-        this.waitingCover = this.showLoading('Waiting for another player...');
-        this.report('waiting for another player...', true);
+        // After a lobby everybody is known, and only the connections are missing.
+        const words = delivery.lobby ? 'Connecting the players...' : 'Waiting for another player...';
+        this.waitingCover = this.showLoading(words);
+        this.report(words.toLowerCase(), true);
     }
     meshExecutor() {
         const executor = createMeshExecutor({

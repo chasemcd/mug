@@ -55,6 +55,8 @@ class WaitingPeer:
     connection_id: str
     enrollment_id: str
     visit_id: str
+    # The place of the agent that this person chose, or None when they did not choose.
+    seat: int | None = None
 
 
 @dataclass(frozen=True)
@@ -131,9 +133,18 @@ class P2PRoomPool:
         waiting = [self._waiting.pop(member) for member in result.group.members]
         lease_by_actor = {lease.actor_id: lease for lease in result.leases}
         room_handle = self._runtime.new_handle()
+        handles = [self._runtime.new_handle() for _ in waiting]
+        seats = [peer.seat for peer in waiting if peer.seat is not None]
+        if len(seats) == len(waiting):
+            # Each side gives the agents to the handles in sorted order
+            # (``BrowserMeshSpec.agent_of``), so the handle decides who plays what.
+            ranked = sorted(handles)
+            handles = [ranked[seat] for seat in seats]
         members = tuple(
-            self._bound_peer(index, peer, result, lease_by_actor)
-            for index, peer in enumerate(waiting, start=1)
+            self._bound_peer(index, peer, handle, result, lease_by_actor)
+            for index, (peer, handle) in enumerate(
+                zip(waiting, handles, strict=True), start=1
+            )
         )
         room = P2PRoom(
             RoomBinding(
@@ -167,6 +178,7 @@ class P2PRoomPool:
         self,
         index: int,
         peer: WaitingPeer,
+        peer_handle: str,
         result: FormationResult,
         lease_by_actor: Mapping[str, ConnectionLease],
     ) -> BoundPeer:
@@ -174,7 +186,7 @@ class P2PRoomPool:
         actor_id = result.cast[seat_key]
         lease = lease_by_actor[actor_id]
         return BoundPeer(
-            peer_handle=self._runtime.new_handle(),
+            peer_handle=peer_handle,
             connection_id=peer.connection_id,
             enrollment_id=peer.enrollment_id,
             visit_id=peer.visit_id,

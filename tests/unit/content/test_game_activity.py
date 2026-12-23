@@ -18,7 +18,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from mug.content import Game, Page, Study
+from mug.content import Chat, Game, Lobby, Page, Study
 from mug.content.assets import Atlas, Image
 from mug.content.players import Bot, Human, Model
 from mug.game.environments import EnvironmentRefused
@@ -460,3 +460,41 @@ def test_a_scene_nothing_would_read_is_refused() -> None:
             render=_drawn,
             scene=_nothing,
         )
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"client_side": False}, "in their browsers"),
+        ({"lobby": Lobby({"Red": ["0"]})}, "each person's agent one time"),
+        ({"lobby": Lobby({"Red": ["0", "1"], "Blue": ["1"]})}, "one time"),
+        ({"lobby": Lobby({"Red": ["0", "1"], "Blue": []})}, "empty team"),
+        (
+            {"lobby": Lobby({"Red": ["0"], "Blue": ["1"]}, team_chat=True)},
+            "no conversation",
+        ),
+        (
+            {"chat": Chat("talk", Model("echo:x", prompt="Talk."))},
+            "for the people only",
+        ),
+    ],
+)
+def test_a_lobby_that_cannot_open_is_refused(
+    changed: dict[str, Any], reason: str
+) -> None:
+    pytest.importorskip("cogrid")
+    from examples.cogrid import env
+
+    written: dict[str, Any] = {
+        "client_side": True,
+        "seats": {env.CHEF_ONE: Human(), env.CHEF_TWO: Human()},
+        "keys": env.ACTION_BINDINGS,
+        "held_actions": False,
+        "default_action": env.NOOP,
+        "render": env.render,
+        "lobby": Lobby({"Red": ["0"], "Blue": ["1"]}),
+    }
+    kitchen = env.overcooked_kitchen("cramped_room", 20)
+    Game("play", kitchen, **written)
+    with pytest.raises(ValueError, match=reason):
+        Game("play", kitchen, **(written | changed))

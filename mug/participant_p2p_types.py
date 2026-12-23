@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import Any, Literal
 
 from mug.client.ice import IceGrant, IceServerConfig
+from mug.content.players import Lobby
 from mug.game.browser_mesh import (
     BrowserMeshSpec,
     capture_timeout_for,
@@ -16,8 +17,10 @@ from mug.game.browser_mesh import (
 )
 from mug.game.p2p_capture import CaptureVerifier
 from mug.game.p2p_room_types import RoomEffect, RoomLimits
+from mug.interactions.types import Interaction
 from mug.kernel import Digest, PrincipalRef
 from mug.kernel.refs import StudyVersionRef
+from mug.participant_p2p_lobby import LobbyPlace
 
 
 def _default_study_version() -> StudyVersionRef:
@@ -51,6 +54,10 @@ class BrowserP2PConfig:
     ice_endpoint: str = "/api/p2p/ice"
     # The game activity that this mount plays, when the study named one.
     activity_key: str | None = None
+    # People choose their own team in a lobby. Without one, the server forms the group.
+    lobby: Lobby | None = None
+    # The channel of the conversation beside the match, when the study wrote one.
+    chat_channel: str | None = None
 
     def __post_init__(self) -> None:
         if self.game is None and self.verify_capture is None:
@@ -153,6 +160,9 @@ class RoomAssignment:
     ice_grant: IceGrant
     ice_endpoint: str
     ended: asyncio.Future[RoomEnd]
+    # The two records that a group with a conversation or a lobby makes.
+    talk: Interaction | None = None
+    place: LobbyPlace | None = None
 
 
 def browser_session_handle(visit_id: str) -> str:
@@ -177,6 +187,8 @@ class P2PEdgeError(RuntimeError):
 
 
 P2PSend = Callable[[RoomEffect], Awaitable[None]]
+# Write one plain frame, for what is not part of the API-09 wire.
+P2PTell = Callable[[Mapping[str, Any]], Awaitable[None]]
 
 
 __all__ = [
@@ -184,6 +196,7 @@ __all__ = [
     "P2PConnectionIdentity",
     "P2PEdgeError",
     "P2PSend",
+    "P2PTell",
     "PeerAssignment",
     "RoomAssignment",
     "RoomEnd",

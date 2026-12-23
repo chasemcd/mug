@@ -11,7 +11,13 @@ import { JsonValue } from '../kernel/index.js';
 import { BrowserManifest } from './browserGame.js';
 import { MeshManifest } from './p2pGame.js';
 import { PictureAddresses, renderMarkdown } from './markdown.js';
-import { ChatAxisFrame, ChatCandidatesFrame } from './session.js';
+import {
+  ChatAxisFrame,
+  ChatCandidatesFrame,
+  LobbyChange,
+  LobbyFrame,
+  LobbyPerson,
+} from './session.js';
 
 /** A single form field. */
 export interface FormField {
@@ -63,6 +69,8 @@ export interface GameDelivery {
    */
   size?: readonly number[];
   manifest?: BrowserManifest | MeshManifest;
+  /** True when people choose their own team in a lobby before this match. */
+  lobby?: boolean;
   /**
    * Set when this activity is a game and a conversation at once, and where.
    * `icons` maps what the screen calls a speaker to the name of a declared
@@ -472,6 +480,8 @@ export interface Panes {
   toGame(): void;
   /** Take the canvas as the game pane's focus stop, once it is mounted. */
   useCanvas(canvas: HTMLElement): void;
+  /** Say that the game's pane shows the lobby, or the game again. */
+  inLobby(on: boolean): void;
 }
 
 /**
@@ -585,6 +595,7 @@ export function renderPanes(
   onRelease: () => void,
   plays = true,
   writes = true,
+  onPlay: () => void = () => undefined,
 ): Panes {
   app.innerHTML = '';
   const frame = document.createElement('div');
@@ -634,6 +645,7 @@ export function renderPanes(
       : paneHead('The conversation', 'Reading only', 'Reading only'),
   );
 
+  let lobby = false;
   let canvas: HTMLElement | null = null;
   const stops = (): HTMLElement[] => {
     const input = chat.querySelector('[name=message]');
@@ -661,7 +673,7 @@ export function renderPanes(
             : (badge.dataset['off'] ?? '');
         }
       }
-      where.textContent = focusHint(inGame, plays, writes);
+      where.textContent = lobby ? '' : focusHint(inGame, plays, writes);
       if (!inGame) {
         onRelease();
       }
@@ -675,9 +687,21 @@ export function renderPanes(
       const step = back ? -1 : 1;
       const next = (at + step + found.length) % found.length;
       found[next]?.focus();
+      if (found[next] === canvas) {
+        onPlay();
+      }
     },
     toGame() {
       canvas?.focus();
+      onPlay();
+    },
+    inLobby(on) {
+      lobby = on;
+      frame.classList.toggle('panes--lobby', on);
+      const name = game.querySelector('.pane__name');
+      if (name !== null) {
+        name.textContent = on ? 'The lobby' : 'The game';
+      }
     },
     useCanvas(mounted) {
       canvas = mounted;
@@ -721,6 +745,188 @@ function focusHint(inGame: boolean, plays: boolean, writes = true): string {
     : 'The conversation has the keyboard. Press Tab or Escape to go back to the game.';
 }
 
+/** What the lobby screen offers its driver. */
+export interface LobbyScreen {
+  /** Draw the lobby as the server says it is now. */
+  show(frame: LobbyFrame): void;
+}
+
+/** One person of the lobby in a list. The name is text, never markup. */
+function lobbyPerson(one: LobbyPerson): HTMLElement {
+  const row = document.createElement('li');
+  row.className = one.you ? 'lobby__person lobby__person--you' : 'lobby__person';
+  const name = document.createElement('span');
+  name.className = 'lobby__name';
+  name.textContent = one.name || 'New player';
+  row.appendChild(name);
+  if (one.you) {
+    const you = document.createElement('span');
+    you.className = 'lobby__you';
+    you.textContent = 'you';
+    row.appendChild(you);
+  }
+  if (one.ready) {
+    const ready = document.createElement('span');
+    ready.className = 'lobby__ready';
+    ready.textContent = '✓ Ready';
+    row.appendChild(ready);
+  }
+  return row;
+}
+
+/**
+ * The lobby before a match: a nickname, the teams with who is in each, and "Ready".
+ *
+ * The server decides everything. The screen asks for a change and draws what comes
+ * back, so two people who press at the same time see the same result.
+ */
+export function renderLobby(
+  app: HTMLElement,
+  ask: (change: LobbyChange) => void,
+): LobbyScreen {
+  const lobby = document.createElement('div');
+  lobby.className = 'lobby';
+  lobby.dataset['testid'] = 'lobby';
+
+  const form = document.createElement('form');
+  form.className = 'lobby__who';
+  const label = document.createElement('label');
+  label.className = 'key';
+  label.htmlFor = 'lobby-nickname';
+  label.textContent = 'Your nickname';
+  const input = document.createElement('input');
+  input.id = 'lobby-nickname';
+  input.name = 'nickname';
+  input.className = 'input';
+  input.maxLength = 20;
+  input.autocomplete = 'off';
+  const save = plainButton('Save', 'btn--small');
+  save.type = 'submit';
+  const line = document.createElement('div');
+  line.className = 'lobby__line';
+  line.append(input, save);
+  form.append(label, line);
+  const problem = document.createElement('p');
+  problem.className = 'lobby__problem';
+  problem.setAttribute('role', 'alert');
+  const teams = document.createElement('div');
+  teams.className = 'lobby__teams';
+  const others = document.createElement('div');
+  const foot = document.createElement('div');
+  foot.className = 'lobby__foot';
+  const ready = plainButton('Ready', 'btn--primary');
+  const count = document.createElement('p');
+  count.className = 'hint';
+  count.setAttribute('role', 'status');
+  foot.append(ready, count);
+  lobby.append(form, problem, teams, others, foot);
+  app.appendChild(lobby);
+
+  let me: LobbyFrame['me'] = { name: '', team: null, ready: false };
+  // "Save" is for a name that is not the saved one.
+  const typed = (): void => {
+    const now = input.value.trim();
+    save.disabled = me.ready || now === '' || now === me.name;
+  };
+  input.addEventListener('input', typed);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!save.disabled) {
+      ask({ name: input.value });
+    }
+  });
+  ready.addEventListener('click', () => ask({ ready: !me.ready }));
+
+  const cards = new Map<
+    string,
+    { list: HTMLElement; count: HTMLElement; button: HTMLButtonElement }
+  >();
+  const card = (team: string): { list: HTMLElement; count: HTMLElement; button: HTMLButtonElement } => {
+    const held = cards.get(team);
+    if (held !== undefined) {
+      return held;
+    }
+    const box = document.createElement('section');
+    box.className = 'lobby__team';
+    box.dataset['team'] = team;
+    box.setAttribute('aria-label', team);
+    const head = document.createElement('div');
+    head.className = 'lobby__head';
+    const name = document.createElement('h2');
+    name.textContent = team;
+    const full = document.createElement('span');
+    full.className = 'pane__badge';
+    head.append(name, full);
+    const list = document.createElement('ul');
+    list.className = 'lobby__list';
+    const button = plainButton('Join ' + team, 'btn--small btn--wide');
+    button.addEventListener('click', () => ask({ team: me.team === team ? null : team }));
+    box.append(head, list, button);
+    teams.appendChild(box);
+    const made = { list, count: full, button };
+    cards.set(team, made);
+    return made;
+  };
+
+  typed();
+  input.focus();
+  return {
+    show(frame) {
+      const renamed = frame.me.name !== me.name;
+      me = frame.me;
+      if (renamed) {
+        input.value = me.name;
+      }
+      input.disabled = me.ready;
+      typed();
+      problem.textContent = frame.problem ?? '';
+      for (const team of frame.teams) {
+        const { list, count: full, button } = card(team.name);
+        const mine = me.team === team.name;
+        const free = team.seats - team.people.length;
+        full.textContent = `${team.people.length} of ${team.seats}`;
+        list.replaceChildren(...team.people.map(lobbyPerson));
+        for (let at = 0; at < free; at++) {
+          const empty = document.createElement('li');
+          empty.className = 'lobby__person lobby__person--free';
+          empty.textContent = 'Free';
+          list.appendChild(empty);
+        }
+        button.textContent = mine
+          ? 'Leave ' + team.name
+          : free === 0
+            ? team.name + ' is full'
+            : 'Join ' + team.name;
+        button.disabled = me.ready || me.name === '' || (!mine && free === 0);
+      }
+      others.replaceChildren();
+      if (frame.no_team.length > 0) {
+        const head = document.createElement('div');
+        head.className = 'key';
+        head.textContent = 'Choosing a team';
+        const list = document.createElement('ul');
+        list.className = 'lobby__list lobby__list--row';
+        list.replaceChildren(...frame.no_team.map(lobbyPerson));
+        others.append(head, list);
+      }
+      ready.textContent = me.ready ? 'Not ready' : 'Ready';
+      ready.classList.toggle('btn--primary', !me.ready);
+      ready.disabled = me.name === '' || me.team === null;
+      const missing = frame.size - frame.here;
+      count.textContent =
+        me.name === ''
+          ? 'Write a nickname. The other players see it.'
+          : me.team === null
+            ? 'Choose a team.'
+            : !me.ready
+              ? 'Press Ready when you want to play.'
+              : missing > 0
+                ? `Waiting for ${missing} more ${missing === 1 ? 'player' : 'players'}.`
+                : 'Waiting until everyone is ready.';
+    },
+  };
+}
+
 /** What the mounted chat screen offers its driver. */
 export interface ChatScreen {
   /**
@@ -748,6 +954,8 @@ export interface ChatScreen {
   elicit(frame: ChatCandidatesFrame): void;
   /** Take the elicitation off the screen, once the judgement is recorded. */
   settled(): void;
+  /** Stop the participant writing for now, and say why in the message box. */
+  hold(on: boolean, why: string): void;
   /** Stop accepting messages, after the participant leaves the conversation. */
   close(): void;
 }
@@ -1155,6 +1363,7 @@ export function renderChat(
   };
 
   const screen: ChatScreen = {
+    hold,
     elicit(frame) {
       screen.settled();
       const letters = 'ABCDEFGH';

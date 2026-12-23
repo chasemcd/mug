@@ -44,7 +44,7 @@ from examples.arena.study import (
     panel,
     team_color,
 )
-from mug import Choice, Form, Game, Human, Page, Study
+from mug import Chat, Choice, Form, Game, Human, Lobby, Page, Study
 
 INSTRUCTIONS = """
 # Plant and defuse
@@ -91,10 +91,13 @@ TOGETHER = """You play against **another person**. Each of you has four teammate
 are programs. The match starts when the other person is here. Then **click the
 picture**, so that the mouse belongs to the game."""
 TEAMS = """You play with **four teammates** against five other players. All of them are
-**people**. The colour in the lower right corner is the colour of your team. The match
-starts when all ten people are here. Then **click the picture**, so that the mouse
-belongs to the game. Please stay until the end: if one person leaves, the match ends for
-everyone."""
+**people**. First you give yourself a nickname and choose a team, and you can write to
+everybody. The match starts when all ten people are here and ready.
+
+In the match only your team reads what you write. Press **Tab** to write, and **Tab**
+again to play. **Click the picture**, so that the mouse belongs to the game. The colour
+in the lower right corner is the colour of your team. Please stay until the end: if one
+person leaves, the match ends for everyone."""
 
 ROUNDS = 4
 TEAM = 5  # players of one team
@@ -906,6 +909,11 @@ def spike_study(people: int = 1) -> Study:
             assets=files_for("pd_split"),
             packages=[str(PACKAGE)],
             size=(1120, 630),
+            # With ten people, each one chooses a team. Two people are matched.
+            lobby=Lobby({"Red": agents[:TEAM], "Blue": agents[TEAM:]}, team_chat=True)
+            if people == 10
+            else None,
+            chat=Chat("talk", max_messages=200) if people == 10 else None,
             start_button=people == 1,  # people who play together start together
         ),
         Page("debrief", "# Thank you\n\nThat is the end of the study."),

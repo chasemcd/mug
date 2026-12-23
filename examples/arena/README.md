@@ -28,7 +28,7 @@ uv run python -m examples.arena.study        # one person
 uv run python -m examples.arena.study duel   # two people: open it in two browser windows
 uv run python -m examples.arena.spike        # plant and defuse, one person
 uv run python -m examples.arena.spike duel   # plant and defuse, two people
-uv run python -m examples.arena.spike teams  # plant and defuse, ten people
+uv run python -m examples.arena.spike teams  # plant and defuse, ten people and a lobby
 ```
 
 The arena is not public. `build.sh` reads its rules (`native/arena.h`) and its two maps, and
@@ -64,7 +64,32 @@ again (rollback, as in GGPO). For this, `Duel` gives its whole state and takes i
   in `MUG_STUN_URLS`. Behind a strict firewall they need a TURN server too: set
   `MUG_TURN_URLS` and `MUG_TURN_SECRET`.
 
+## Ten people and the lobby
+
+People do not get a team from MUG here: they choose one. `spike_study` writes it like this:
+
+```python
+Game(
+    "spike",
+    ...,
+    lobby=Lobby({"Red": red_agents, "Blue": blue_agents}, team_chat=True),
+    chat=Chat("talk", max_messages=200),
+)
+```
+
+- Each person writes a nickname, joins a team and presses "Ready". The match starts when
+  all ten are ready. A person who comes when the lobby is full gets a new lobby.
+- The nickname is the name in the lobby and in each conversation of the study after it.
+- Everybody can talk in the lobby. With `team_chat=True`, only the team reads the
+  messages of the match. **Tab** goes to the conversation and back to the game.
+- `forms.csv` has the nickname, the team, the seat and the `episode_id` of each person. A
+  nickname can be a real name, so treat it as personal data.
+- Without `lobby=`, MUG forms the group and gives the teams by chance.
+
 ## What is not done
+
+- The lobby waits as long as people need. There are no scripted players for empty places,
+  and nobody can remove a person who is not ready.
 
 - The other players follow the arena's script. Trained policies do not play yet.
 - In plant and defuse, the scripted players go to site A in rounds 1 and 4 and to site B in

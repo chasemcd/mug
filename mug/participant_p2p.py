@@ -15,7 +15,7 @@ import hashlib
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timezone
 from typing import Any, Literal, cast
 
@@ -38,6 +38,7 @@ from mug.game.p2p_room_types import (
 )
 from mug.gateway import Gateway
 from mug.interactions.bus import NodeMessage
+from mug.interactions.lobby import LobbyRefusal, OpenLobby
 from mug.interactions.rendezvous import Ticket
 from mug.kernel import Digest, PrincipalRef, compute_digest
 from mug.nodes import (
@@ -61,11 +62,19 @@ from mug.participant_p2p_capture import (
     persist_p2p_capture,
     record_p2p_episode,
 )
+from mug.participant_p2p_lobby import (
+    LobbyPlace,
+    LobbyRun,
+    PeerTalk,
+    TalkConfig,
+    TalkSeat,
+)
 from mug.participant_p2p_types import (
     BrowserP2PConfig,
     P2PConnectionIdentity,
     P2PEdgeError,
     P2PSend,
+    P2PTell,
     PeerAssignment,
     RoomAssignment,
     RoomEnd,
@@ -98,6 +107,10 @@ class P2PConnection:
     identity: P2PConnectionIdentity
     send: P2PSend
     active: bool = True
+    tell: P2PTell | None = None
+    # The place in the conversation of the group. It comes with the nickname in a
+    # lobby, and with the group without one.
+    talk: asyncio.Future[TalkSeat] | None = None
 
 
 @dataclass
@@ -126,8 +139,20 @@ class P2PCoordinator:
         config: BrowserP2PConfig,
         monotonic: Callable[[], float] = time.monotonic,
         node: Node | None = None,
+        nicknames: dict[str, str] | None = None,
     ) -> None:
+        if node is not None and (config.lobby or config.chat_channel):
+            # shortcut: the lobby and the conversation are in the memory of one
+            # process; put them in the shared store when a study needs more.
+            raise ValueError(
+                "a browser game with a lobby or a conversation runs on one server "
+                "process. Start the study without the shared nodes."
+            )
         self.config = config
+        # The name that each person gave, by visit. The conversations read it too.
+        self._nicknames = {} if nicknames is None else nicknames
+        self._lobbies: list[LobbyRun] = []
+        self._lobby_of: dict[str, LobbyRun] = {}
         self._gateway = gateway
         self._store = store
         self._monotonic = monotonic
@@ -180,11 +205,16 @@ class P2PCoordinator:
         return self._gateway.new_id("enrollment")
 
     async def connect(
-        self, identity: P2PConnectionIdentity, send: P2PSend
+        self,
+        identity: P2PConnectionIdentity,
+        send: P2PSend,
+        tell: P2PTell | None = None,
     ) -> P2PConnection:
         """Register one authenticated socket and fence any prior binding."""
         connection = P2PConnection(self._gateway.new_handle(), identity, send)
+        connection.tell = tell
         effects: list[MeshAbort] = []
+        left: list[LobbyRun] = []
         async with self._lock:
             old_ids = {
                 value
@@ -195,6 +225,7 @@ class P2PCoordinator:
                 if value is not None
             }
             for old_id in old_ids:
+                left += self._leave_lobby_locked(old_id)
                 effect = self._replace_locked(old_id)
                 if effect is not None:
                     effects.append(effect)
@@ -203,6 +234,8 @@ class P2PCoordinator:
             self._by_enrollment[identity.enrollment_id] = connection.connection_id
         for effect in effects:
             await self._dispatch(effect)
+        for run in left:
+            await self._show_lobby(run)
         return connection
 
     async def enqueue(
@@ -210,6 +243,7 @@ class P2PCoordinator:
     ) -> asyncio.Future[RoomAssignment]:
         """Submit one active connection and return its room-assignment future."""
         future = asyncio.get_running_loop().create_future()
+        entered: LobbyRun | None = None
         async with self._lock:
             self._require_active(connection)
             if connection.identity.enrollment_id in self._waiting:
@@ -221,12 +255,169 @@ class P2PCoordinator:
                     "command.state_conflict", "the connection is already in a room"
                 )
             self._waiting[connection.identity.enrollment_id] = _Join(connection, future)
-            if self._node is None:
+            if self.config.chat_channel is not None:
+                connection.talk = asyncio.get_running_loop().create_future()
+            if self.config.lobby is not None:
+                entered = self._enter_lobby_locked(connection)
+            elif self._node is None:
                 for formed in self._pool.submit(self._peer(connection)):
                     self._form_locked(formed)
+        if entered is not None:
+            await self._show_lobby(entered)
         if self._node is not None:
             await self._rendezvous(connection)
         return future
+
+    # -- the lobby --------------------------------------------------------------
+
+    def _enter_lobby_locked(self, connection: P2PConnection) -> LobbyRun:
+        """Put one person in the first lobby that has room, or in a new one."""
+        rules = self.config.lobby
+        assert rules is not None
+        run = next((one for one in self._lobbies if not one.lobby.full), None)
+        if run is None:
+            teams = {
+                team: tuple(str(agent) for agent in agents)
+                for team, agents in rules.teams.items()
+            }
+            run = LobbyRun(OpenLobby(teams))
+            if self.config.chat_channel is not None:
+                run.talk = self._new_talk(
+                    self._gateway.new_id("interaction"),
+                    tuple(teams) if rules.team_chat else (),
+                )
+            self._lobbies.append(run)
+        known = self._nicknames.get(connection.identity.visit_id, "")
+        run.lobby.join(connection.connection_id, known)
+        self._lobby_of[connection.connection_id] = run
+        self._seat_talk_locked(run, connection)
+        return run
+
+    def _new_talk(self, interaction_id: str, teams: Sequence[str] = ()) -> PeerTalk:
+        """Open the conversation of one group."""
+        channel = self.config.chat_channel
+        assert channel is not None
+        return PeerTalk(
+            TalkConfig(
+                channel=channel,
+                store=self._store,
+                now=self._gateway.clock,
+                actor_of=lambda visit_id: self._gateway.derived_id(
+                    "actor", f"peer-talk:{channel}:{visit_id}"
+                ),
+                study_version=self.config.study_version,
+            ),
+            interaction_id,
+            teams,
+        )
+
+    def _seat_talk_locked(self, run: LobbyRun, connection: P2PConnection) -> None:
+        """Let a person with a name into the conversation, under that name."""
+        name = run.lobby.people[connection.connection_id].name
+        if not name:
+            return
+        self._nicknames[connection.identity.visit_id] = name
+        if run.talk is not None and connection.talk is not None:
+            seat = run.talk.seat(connection.identity.visit_id, name)
+            if not connection.talk.done():
+                connection.talk.set_result(seat)
+
+    async def change_lobby(
+        self, connection: P2PConnection, asked: Mapping[str, Any]
+    ) -> None:
+        """Make one change that a person asked for, and show it to everybody.
+
+        A change that the lobby refuses goes back to that person only. The last
+        "Ready" starts the match.
+        """
+        told: list[tuple[P2PConnection, dict[str, Any]]] = []
+        async with self._lock:
+            run = self._lobby_of.get(connection.connection_id)
+            if run is None or not connection.active:
+                return
+            try:
+                run.lobby.change(connection.connection_id, asked)
+            except LobbyRefusal as why:
+                seen = run.lobby.view(connection.connection_id)
+                told.append((connection, {**seen, "problem": str(why)}))
+            else:
+                self._seat_talk_locked(run, connection)
+                if run.lobby.complete:
+                    told = self._start_lobby_locked(run)
+        if told:
+            await self._tell_all(told)
+        else:
+            await self._show_lobby(run)
+
+    def _start_lobby_locked(
+        self, run: LobbyRun
+    ) -> list[tuple[P2PConnection, dict[str, Any]]]:
+        """Form the match of one complete lobby, each person in their own seat."""
+        self._lobbies.remove(run)
+        rules, game = self.config.lobby, self.config.game
+        assert rules is not None
+        listed = [seat for seats in run.lobby.teams.values() for seat in seats]
+        agents = list(map(str, game.agents)) if game and game.agents else listed
+        told: list[tuple[P2PConnection, dict[str, Any]]] = []
+        formed: list[FormedRoom] = []
+        for connection_id, seat in run.lobby.seats().items():
+            connection = self._connections[connection_id]
+            team = run.lobby.team_of(connection_id)
+            assert team is not None
+            del self._lobby_of[connection_id]
+            if run.talk is not None and rules.team_chat:
+                visit_id = connection.identity.visit_id
+                channel = run.talk.to_team(visit_id, team)
+                words = f"The match starts. Now only {team} reads what you write."
+                told += [
+                    (
+                        connection,
+                        {"type": "chat_room", "channels": [channel], "seat": seat},
+                    ),
+                    (connection, {"type": "chat_notice", "message": words}),
+                ]
+            peer = replace(self._peer(connection), seat=agents.index(seat))
+            formed.extend(self._pool.submit(peer))
+        for room in formed:
+            self._form_locked(room, run)
+        return told
+
+    def _leave_lobby_locked(self, connection_id: str) -> list[LobbyRun]:
+        """Take one person out of their lobby. Return the lobby to show again."""
+        run = self._lobby_of.pop(connection_id, None)
+        if run is None:
+            return []
+        run.lobby.leave(connection_id)
+        if not run.lobby.people:
+            self._lobbies.remove(run)
+        return [run]
+
+    async def _show_lobby(self, run: LobbyRun) -> None:
+        """Show each person of one lobby how it is now."""
+        async with self._lock:
+            told = [
+                (self._connections[one], run.lobby.view(one))
+                for one in run.lobby.people
+                if self._lobby_of.get(one) is run
+            ]
+        await self._tell_all(told)
+
+    async def _tell_all(
+        self, told: Sequence[tuple[P2PConnection, dict[str, Any]]]
+    ) -> None:
+        """Write each frame. A socket that is gone must not stop the others."""
+        by_person: dict[str, list[tuple[P2PConnection, dict[str, Any]]]] = {}
+        for connection, frame in told:
+            by_person.setdefault(connection.connection_id, []).append(
+                (connection, frame)
+            )
+
+        async def write(frames: list[tuple[P2PConnection, dict[str, Any]]]) -> None:
+            for connection, frame in frames:
+                if connection.tell is not None and connection.active:
+                    await connection.tell(frame)
+
+        await asyncio.gather(*map(write, by_person.values()), return_exceptions=True)
 
     def _peer(self, connection: P2PConnection) -> WaitingPeer:
         """Return the pool's view of one connection that is waiting for a room."""
@@ -779,6 +970,7 @@ class P2PCoordinator:
             )
         effect: MeshAbort | None = None
         async with self._lock:
+            left = self._leave_lobby_locked(connection.connection_id)
             connection.active = False
             enrollment = connection.identity.enrollment_id
             join = self._waiting.get(enrollment)
@@ -794,6 +986,8 @@ class P2PCoordinator:
             self._drop_binding_locked(connection)
         if effect is not None:
             await self._dispatch(effect)
+        for run in left:
+            await self._show_lobby(run)
 
     async def abort(
         self,
@@ -817,7 +1011,7 @@ class P2PCoordinator:
         if effect is not None:
             await self._dispatch(effect)
 
-    def _form_locked(self, formed: FormedRoom) -> None:
+    def _form_locked(self, formed: FormedRoom, run: LobbyRun | None = None) -> None:
         room = formed.room
         assignments = self._assignments(formed)
         # The mesh plays one episode, so the group gets one episode identity. It
@@ -833,6 +1027,7 @@ class P2PCoordinator:
             ),
         )
         self._rooms[room.room_handle] = live
+        self._record_group_locked(formed, live, run)
         for placement in formed.placements:
             connection_id = placement.connection_id
             connection = self._connections[connection_id]
@@ -840,6 +1035,47 @@ class P2PCoordinator:
             self._room_of_connection[connection_id] = room.room_handle
             join.assignment.set_result(assignments[connection_id])
         live.timeout_task = asyncio.create_task(self._watch_timeout(room.room_handle))
+
+    def _record_group_locked(
+        self, formed: FormedRoom, live: _LiveRoom, run: LobbyRun | None
+    ) -> None:
+        """Add to each assignment what the lobby and the conversation record.
+
+        A group with a conversation and no lobby gets its conversation here.
+        """
+        if run is None and self.config.chat_channel is None:
+            return
+        room, game = formed.room, self.config.game
+        agents = game.agent_of(room.peer_handles) if game is not None else {}
+        seats = (
+            run.lobby.seats()
+            if run is not None
+            else {
+                member.connection_id: agents.get(member.peer_handle, member.seat_key)
+                for member in room.members()
+            }
+        )
+        talk = run.talk if run is not None else self._new_talk(room.interaction_id)
+        visits = {one: self._connections[one].identity.visit_id for one in seats}
+        opened = (
+            None
+            if talk is None
+            else talk.opened({visits[one]: seat for one, seat in seats.items()})
+        )
+        for connection_id, seat in seats.items():
+            connection = self._connections[connection_id]
+            place = None
+            if run is not None:
+                team = run.lobby.team_of(connection_id)
+                assert team is not None
+                name = run.lobby.people[connection_id].name
+                place = LobbyPlace(name, team, seat, live.episode_id)
+            elif talk is not None and connection.talk is not None:
+                name = self._nicknames.get(visits[connection_id], "")
+                connection.talk.set_result(talk.seat(visits[connection_id], name))
+            live.assignments[connection_id] = replace(
+                live.assignments[connection_id], talk=opened, place=place
+            )
 
     def _assignments(self, formed: FormedRoom) -> dict[str, RoomAssignment]:
         room = formed.room

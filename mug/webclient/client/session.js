@@ -148,6 +148,10 @@ export class ParticipantSession {
         }
         void this.send(JSON.stringify(frame));
     }
+    /** Ask the lobby for one change: a nickname, a team, or ready. */
+    sendLobby(change) {
+        void this.send(JSON.stringify({ type: 'lobby', ...change }));
+    }
     /** Choose one of the candidate replies, and let the conversation go on from it.
      *
      * `choice` is the blinded handle of the reply the thread keeps. `verdict` says
@@ -272,7 +276,7 @@ export class ParticipantSession {
         });
     }
     receive(data, socket, epoch) {
-        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _0, _1, _2;
+        var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _0, _1, _2, _3, _4;
         let decoded;
         try {
             decoded = JSON.parse(data);
@@ -351,10 +355,13 @@ export class ParticipantSession {
             case 'chat_room':
                 (_y = (_x = this.config.handlers).onChatRoom) === null || _y === void 0 ? void 0 : _y.call(_x, message);
                 break;
+            case 'lobby':
+                (_0 = (_z = this.config.handlers).onLobby) === null || _0 === void 0 ? void 0 : _0.call(_z, message);
+                break;
             case 'delivery':
                 // What the participant carries travels with every step, so a page reads
                 // it without asking for it first.
-                this.rememberState((_z = message.delivery) === null || _z === void 0 ? void 0 : _z.state);
+                this.rememberState((_1 = message.delivery) === null || _1 === void 0 ? void 0 : _1.state);
                 this.config.handlers.onDelivery(message.delivery);
                 break;
             case 'render':
@@ -373,12 +380,12 @@ export class ParticipantSession {
                 this.config.handlers.onComparisonAck(message);
                 break;
             case 'ack': {
-                const position = (_0 = message.ack) === null || _0 === void 0 ? void 0 : _0.stream_position;
+                const position = (_2 = message.ack) === null || _2 === void 0 ? void 0 : _2.stream_position;
                 // Only an ack with a position says that the write is kept. The first
                 // ack says that the command was read, and a refusal can still follow.
                 if (position) {
                     this.cursor = Math.max(this.cursor, position.sequence);
-                    if ((_1 = message.ack) === null || _1 === void 0 ? void 0 : _1.command_id) {
+                    if ((_3 = message.ack) === null || _3 === void 0 ? void 0 : _3.command_id) {
                         this.inFlightState.delete(message.ack.command_id);
                     }
                 }
@@ -386,7 +393,7 @@ export class ParticipantSession {
             }
             case 'error':
                 if (!this.stateRefused(message.command_id)) {
-                    this.config.handlers.onError((_2 = message.message) !== null && _2 !== void 0 ? _2 : 'unknown error');
+                    this.config.handlers.onError((_4 = message.message) !== null && _4 !== void 0 ? _4 : 'unknown error');
                 }
                 break;
             default:

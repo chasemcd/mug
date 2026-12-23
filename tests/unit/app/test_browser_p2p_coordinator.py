@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 
 from mug.client.ice import IceGrantError, IceServerConfig, TurnSecret
+from mug.content import Lobby
 from mug.game.p2p_capture import VerifiedCapture
 from mug.game.p2p_room_types import (
     MeshAbort,
@@ -510,3 +511,112 @@ async def test_ice_is_refused_without_a_live_room() -> None:
     assert caught.value.code == "auth.forbidden"
 
     await coordinator.disconnect(connection)
+
+
+# -- the lobby ------------------------------------------------------------------
+
+
+class _Player(_Socket):
+    """One person in a lobby: it also records the plain frames it received."""
+
+    def __init__(self, index: int) -> None:
+        super().__init__(index)
+        self.told: list[Any] = []
+
+    async def tell(self, frame: Any) -> None:
+        self.told.append(frame)
+
+    @property
+    def lobby(self) -> Any:
+        """Return the lobby as this person saw it last."""
+        return [frame for frame in self.told if frame["type"] == "lobby"][-1]
+
+
+async def _enter(coordinator: P2PCoordinator, player: _Player) -> tuple[Any, Any]:
+    connection = await coordinator.connect(player.identity, player.send, player.tell)
+    return connection, await coordinator.enqueue(connection)
+
+
+async def _choose(
+    coordinator: P2PCoordinator, connection: Any, name: str, team: str
+) -> None:
+    for asked in ({"name": name}, {"team": team}, {"ready": True}):
+        await coordinator.change_lobby(connection, asked)
+
+
+@pytest.mark.asyncio
+async def test_each_person_of_a_lobby_plays_the_seat_that_they_chose() -> None:
+    """The handles in sorted order are the agents in order, whoever came first."""
+    lobby = Lobby({"Red": ["a", "b"], "Blue": ["c", "d"]}, team_chat=True)
+    # The handles are drawn, so one match alone could be right by luck.
+    for _ in range(5):
+        gateway = Gateway(clock=lambda: _START)
+        config = _config(size=4, lobby=lobby, chat_channel="talk")
+        coordinator = P2PCoordinator(
+            gateway, InMemoryStore(), config, monotonic=_Monotonic()
+        )
+        players = [_Player(index) for index in range(1, 5)]
+        entered = [await _enter(coordinator, player) for player in players]
+        for number, (team, (connection, _)) in enumerate(
+            zip(("Blue", "Red", "Blue", "Red"), entered, strict=True)
+        ):
+            assert not any(future.done() for _, future in entered)
+            await _choose(coordinator, connection, f"P{number}", team)
+        placed = [future.result() for _, future in entered]
+
+        assert [one.place.seat for one in placed] == ["c", "a", "d", "b"]
+        assert [one.place.nickname for one in placed] == ["P0", "P1", "P2", "P3"]
+        handles = [one.local_peer_handle for one in placed]
+        by_agent = dict(zip(sorted(handles), "abcd", strict=True))
+        assert [by_agent[handle] for handle in handles] == ["c", "a", "d", "b"]
+        assert set(placed[0].talk.cast) == {"a", "b", "c", "d"}
+
+        # In the match each person reads their own team only.
+        seats = [connection.talk.result() for connection, _ in entered]
+        seen = [seat.room.visible_channels(seat.actor_id) for seat in seats]
+        assert seen[0] == seen[2] != seen[1] == seen[3]
+        rooms = [frame for frame in players[0].told if frame["type"] == "chat_room"]
+        assert rooms[-1]["channels"] == list(seen[0])
+        for connection, _ in entered:
+            await coordinator.disconnect(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_lobby_shows_who_is_there_and_who_left() -> None:
+    config = _config(lobby=Lobby({"Red": ["a"], "Blue": ["b"]}))
+    coordinator, _ = _coordinator(config=config)
+    ann, bo, cy = _Player(1), _Player(2), _Player(3)
+    here, _ = await _enter(coordinator, ann)
+    other, _ = await _enter(coordinator, bo)
+    third, _ = await _enter(coordinator, cy)
+    assert ann.lobby["here"] == 2 and cy.lobby["here"] == 1  # a second lobby
+
+    await _choose(coordinator, here, "Ann", "Red")
+    assert bo.lobby["teams"][0]["people"] == [
+        {"name": "Ann", "ready": True, "you": False}
+    ]
+    await coordinator.change_lobby(other, {"name": "ann"})
+    assert "already called ann" in bo.lobby["problem"]
+    assert "problem" not in ann.lobby  # only the person who asked reads it
+
+    # The page loads again: the name stays, and the seat is free.
+    again = _Player(1)
+    await _enter(coordinator, again)
+    assert again.lobby["me"] == {"name": "Ann", "team": None, "ready": False}
+    assert bo.lobby["here"] == 2 and bo.lobby["teams"][0]["people"] == []
+
+    await coordinator.disconnect(other)
+    assert again.lobby["here"] == 1
+    await _choose(coordinator, third, "Cy", "Blue")
+    assert again.lobby["here"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_group_with_no_lobby_can_talk() -> None:
+    """The conversation begins when the server has formed the group."""
+    coordinator, _ = _coordinator(config=_config(chat_channel="talk"))
+    connections, assignments = await _form(coordinator, (_Socket(1), _Socket(2)))
+    seats = [connection.talk.result() for connection in connections]
+    assert seats[0].room is seats[1].room
+    assert assignments[0].talk is not None and assignments[0].place is None
+    assert len(assignments[0].talk.cast) == 2

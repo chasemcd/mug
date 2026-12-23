@@ -16,6 +16,7 @@ import os
 import uuid
 from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timezone
 from pathlib import Path
 from typing import Any, TypeVar, cast
@@ -503,6 +504,7 @@ def _conversations(
     store: Store,
     study: Study | None,
     study_version: StudyVersionRef | None,
+    nicknames: Mapping[str, str],
 ) -> Conversations | None:
     """Return the conversations the study wrote on its activities, if it wrote any.
 
@@ -517,6 +519,7 @@ def _conversations(
         study,
         specs=chats_beside_games(study, derived_id=gateway.derived_id),
         study_version=study_version,
+        nicknames=nicknames,
     )
 
 
@@ -610,15 +613,34 @@ def _add_realtime(
     # A participant who leaves mid-round leaves a run nobody closed.
     on_close = build_close(gateway, store, browser_game)
     peer_game: OnGame | None = None
+    # The name that each person gave in a lobby, by visit, for every conversation.
+    # shortcut: names are in memory; read them from the answers of the lobby when a
+    # study must keep them after the server starts again.
+    nicknames: dict[str, str] = {}
     if browser_p2p is not None:
-        coordinator = P2PCoordinator(gateway, store, browser_p2p, node=node)
+        coordinator = P2PCoordinator(
+            gateway, store, browser_p2p, node=node, nicknames=nicknames
+        )
         app.state.p2p_coordinator = coordinator
         _add_ice_endpoint(app, coordinator)
-        peer_game = build_browser_p2p_on_game(gateway, store, coordinator)
+        beside = study.chats.get(browser_p2p.activity_key or "") if study else None
+        peer_game = build_browser_p2p_on_game(
+            gateway,
+            store,
+            coordinator,
+            None
+            if beside is None
+            else replace(
+                chat_for(beside, derived_id=gateway.derived_id),
+                participants=browser_p2p.size,
+            ),
+        )
     if chat is not None:
         # Every conversation is a room, including a room of one: that is what
         # commits the interaction, its channels, and who was in each of them.
-        rendezvous = ChatMatchmaker(gateway, store, chat, study_version=study_version)
+        rendezvous = ChatMatchmaker(
+            gateway, store, chat, study_version=study_version, nicknames=nicknames
+        )
         on_game = build_chat_on_game(
             gateway, store, chat, rendezvous=rendezvous, diagnostics=diagnostics
         )
@@ -636,7 +658,9 @@ def _add_realtime(
                 store,
                 agent_game,
                 on_bundle=collect,
-                conversations=_conversations(gateway, store, study, study_version),
+                conversations=_conversations(
+                    gateway, store, study, study_version, nicknames
+                ),
                 specs=seated,
                 diagnostics=diagnostics,
             )
@@ -669,7 +693,9 @@ def _add_realtime(
             gateway,
             store,
             game,
-            conversations=_conversations(gateway, store, study, study_version),
+            conversations=_conversations(
+                gateway, store, study, study_version, nicknames
+            ),
         )
     # A study that named its own environments resolves one runtime per game activity,
     # so a practice round on the server and a real round with a model partner are two
@@ -677,7 +703,15 @@ def _add_realtime(
     # study is ported when its author ports it.
     if resolved or talks:
         hooks = _activity_hooks(
-            app, gateway, store, resolved, talks, study, study_version, diagnostics
+            app,
+            gateway,
+            store,
+            resolved,
+            talks,
+            study,
+            study_version,
+            diagnostics,
+            nicknames,
         )
         if peer_game is not None and browser_p2p and browser_p2p.activity_key:
             hooks[browser_p2p.activity_key] = peer_game
@@ -759,6 +793,7 @@ def _activity_hooks(
     study: Study | None,
     study_version: StudyVersionRef | None,
     diagnostics: Diagnostics,
+    nicknames: Mapping[str, str],
 ) -> dict[str, OnGame]:
     """Build one hook per resolved activity, keyed by the activity it runs.
 
@@ -778,7 +813,7 @@ def _activity_hooks(
     async def collect(bundle: ReplayBundle) -> None:
         bundles.append(bundle)
 
-    conversations = _conversations(gateway, store, study, study_version)
+    conversations = _conversations(gateway, store, study, study_version, nicknames)
     hooks: dict[str, OnGame] = {}
     for key, mount in resolved.items():
         if mount.agent_game is not None:
@@ -809,7 +844,11 @@ def _activity_hooks(
             store,
             spec,
             rendezvous=ChatMatchmaker(
-                gateway, store, spec, study_version=study_version
+                gateway,
+                store,
+                spec,
+                study_version=study_version,
+                nicknames=nicknames,
             ),
             diagnostics=diagnostics,
         )
@@ -973,6 +1012,8 @@ def build_study_app(
                     game=peer_game_for(plays),
                     ice=ice_from_env(),
                     activity_key=plays.key,
+                    lobby=plays.lobby,
+                    chat_channel=None if plays.chat is None else plays.chat.key,
                 )
         if browser_p2p is not None and study.programs:
             raise ValueError(_ONE_PEER_GAME)

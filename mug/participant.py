@@ -76,7 +76,7 @@ from mug.content.treatments import (
     record_exposures,
     visit_orders,
 )
-from mug.content.types import FormSpec
+from mug.content.types import FormField, FormSpec
 from mug.conversation import ChatMessage
 from mug.conversation.anchors import (
     MESSAGE_ANCHOR_MEDIA_TYPE,
@@ -185,6 +185,7 @@ from mug.participant_p2p_edge import (
 from mug.participant_p2p_types import (
     P2PConnectionIdentity,
     P2PEdgeError,
+    RoomAssignment,
     RoomEnd,
     browser_session_handle,
 )
@@ -394,6 +395,9 @@ def _queue(session: Session, delivery: dict[str, Any]) -> None:
             delivery = {**delivery, "mode": "browser", "manifest": manifest}
         elif isinstance(mesh_manifest, dict) and _in_browsers(session):
             delivery = {**delivery, "mode": "peer", "manifest": mesh_manifest}
+            plays = _study_of(session).game_activities.get(cast("str", activity_key))
+            if plays is not None and plays.lobby is not None:
+                delivery = {**delivery, "lobby": True}
         else:
             delivery = {**delivery, "mode": "server"}
         delivery = {**delivery, "countdown": _countdown(session)}
@@ -4973,10 +4977,13 @@ class ChatMatchmaker:
         conversation_key: str | None = None,
         players: Mapping[str, str] | None = None,
         participants: int | None = None,
+        nicknames: Mapping[str, str] | None = None,
     ) -> None:
         self._gateway = gateway
         self._store = store
         self._spec = spec
+        # The name that a participant gave in a lobby of this study, by visit.
+        self._nicknames: Mapping[str, str] = {} if nicknames is None else nicknames
         self._game_channel = game_channel
         # The actors that play this activity's game. They are members of the
         # conversation too, so a seat that plays and talks is one member of one
@@ -5122,7 +5129,10 @@ class ChatMatchmaker:
                     actor_id=actor_id,
                     channels=_seat_channels(self._spec, seat_key),
                     kind="participant",
-                    name=(self._spec.watchers or "") if wait.watches else "",
+                    name=self._nicknames.get(
+                        wait.visit_id,
+                        (self._spec.watchers or "") if wait.watches else "",
+                    ),
                     watches=wait.watches,
                     lease=leases.get(actor_id),
                 )
@@ -5499,7 +5509,9 @@ class Conversations:
         *,
         specs: Mapping[str, ChatSpec],
         study_version: StudyVersionRef | None = None,
+        nicknames: Mapping[str, str] | None = None,
     ) -> None:
+        self._nicknames = nicknames
         self._gateway = gateway
         self._store = store
         self._study = study
@@ -5554,6 +5566,7 @@ class Conversations:
                 conversation_key=self.scope_at(session),
                 players=players,
                 participants=people,
+                nicknames=self._nicknames,
             )
             self._matchmakers[key] = matchmaker
         return matchmaker
@@ -5637,7 +5650,10 @@ def build_chat_on_game(
 
 
 def build_browser_p2p_on_game(
-    gateway: Gateway, store: Store, coordinator: P2PCoordinator
+    gateway: Gateway,
+    store: Store,
+    coordinator: P2PCoordinator,
+    chat: ChatSpec | None = None,
 ) -> OnGame:
     """Build the game hook that runs one authenticated browser P2P room.
 
@@ -5653,12 +5669,30 @@ def build_browser_p2p_on_game(
 
     Behind the launch gate each person has a durable enrollment. In an open study
     (``study.run()``) there is none, and the person gets one for this game.
+
+    With ``chat``, the people of one group can talk beside the match, and in the
+    lobby before it when the game has one.
     """
 
     async def on_game(websocket: WebSocket, session: Session) -> None:
-        await _play_browser_p2p(websocket, session, coordinator)
+        streams: list[str] = []
+
+        async def seated(assignment: RoomAssignment) -> None:
+            await _record_group(gateway, store, session, assignment)
+
+        async def talk(connection: P2PConnection, frames: FrameChannel) -> None:
+            assert chat is not None
+            streams.extend(
+                await _talk_beside_peers(
+                    websocket, session, gateway, store, connection, frames, chat
+                )
+            )
+
+        await _play_browser_p2p(
+            websocket, session, coordinator, seated, None if chat is None else talk
+        )
         _, delivery = await _advance(
-            gateway, store, session, {}, _fresh_idem(gateway), []
+            gateway, store, session, {}, _fresh_idem(gateway), streams
         )
         if delivery is not None:
             _queue(session, delivery)
@@ -5666,8 +5700,102 @@ def build_browser_p2p_on_game(
     return on_game
 
 
+class _QuietSocket:
+    """Write to one browser, and ignore a browser that is gone.
+
+    One person's message goes to everybody in the group. A socket that closed a moment
+    before must not stop it for the others.
+    """
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self._websocket = websocket
+
+    async def send_json(self, frame: Any) -> None:
+        """Write one frame."""
+        with contextlib.suppress(WebSocketDisconnect, RuntimeError):
+            await self._websocket.send_json(frame)
+
+
+async def _talk_beside_peers(
+    websocket: WebSocket,
+    session: Session,
+    gateway: Gateway,
+    store: Store,
+    connection: P2PConnection,
+    frames: FrameChannel,
+    chat: ChatSpec,
+) -> list[str]:
+    """Carry the conversation of one person of a peer group, and return its streams."""
+    assert connection.talk is not None
+    place = await connection.talk
+    quiet = cast("WebSocket", _QuietSocket(websocket))
+    key = _activity_key(session)
+    streams = await run_chat_activity(
+        quiet,
+        session,
+        chat,
+        store=store,
+        new_context=lambda aggregate_id: _agent_context(gateway, session, aggregate_id),
+        new_id=gateway.new_id,
+        now=gateway.clock,
+        durable=_chat_durability(
+            gateway,
+            store,
+            session,
+            None if key is None else _study_of(session).conversations.get(key),
+        ),
+        rendezvous=_Seated(RoomSeat(place.room, place.actor_id, "")),
+        frames=frames,
+        gateway=gateway,
+    )
+    if not frames.closed:
+        words = f"You sent {chat.max_messages} messages, and that is the limit."
+        await quiet.send_json({"type": "chat_notice", "message": words})
+    return streams
+
+
+async def _record_group(
+    gateway: Gateway, store: Store, session: Session, assignment: RoomAssignment
+) -> None:
+    """Record who is in the conversation, and what this person chose in the lobby.
+
+    Each person of the group opens the same interaction, and the store keeps the
+    first. The nickname, the team and the seat are answers of the person, so they
+    are kept like the answers of a form.
+    """
+    key = _activity_key(session)
+    if assignment.talk is not None:
+        await open_interaction(
+            assignment.talk,
+            activity_key=key,
+            opened_at=_instant(),
+            context=_agent_context(gateway, session, assignment.talk.interaction_id),
+            store=store,
+        )
+    if assignment.place is not None and key is not None:
+        answers = {
+            "nickname": assignment.place.nickname,
+            "team": assignment.place.team,
+            "seat": assignment.place.seat,
+            "episode-id": assignment.place.episode_id,
+        }
+        form = FormSpec(
+            form_key=key,
+            version=1,
+            fields=[
+                FormField(field_key=one, kind="text", label=one, required=True)
+                for one in answers
+            ],
+        )
+        await _answer_recorder(gateway, store, session)(form, answers)
+
+
 async def _play_browser_p2p(
-    websocket: WebSocket, session: Session, coordinator: P2PCoordinator
+    websocket: WebSocket,
+    session: Session,
+    coordinator: P2PCoordinator,
+    seated: Callable[[RoomAssignment], Awaitable[None]],
+    talk: Callable[[P2PConnection, FrameChannel], Awaitable[None]] | None = None,
 ) -> RoomEnd | None:
     """Own the socket for one browser P2P room and return how the room ended.
 
@@ -5678,9 +5806,9 @@ async def _play_browser_p2p(
     hold a seat no one is in, and the browsers behind it would wait for a room
     that can never fill.
 
-    Returns None when the connection carries no visit to seat, when the browser
-    left the waiting room, or when the socket closed before the room reached a
-    terminal effect.
+    Returns None when the connection carries no visit to seat, or when the socket
+    closed before the room reached a terminal effect. A browser that leaves before a
+    room forms raises ``WebSocketDisconnect``.
     """
     visit_id = session.state.get("visit_id")
     if not isinstance(visit_id, str):
@@ -5699,11 +5827,17 @@ async def _play_browser_p2p(
         visit_id=visit_id,
         principal=session.principal,
     )
-    connection = await coordinator.connect(identity, send)
+    connection = await coordinator.connect(
+        identity, send, _QuietSocket(websocket).send_json
+    )
+    words = FrameChannel(frozenset({"chat"}))
+    talking: asyncio.Task[None] | None = None
     try:
         room = await coordinator.enqueue(connection)
+        if talk is not None:
+            talking = asyncio.create_task(_until_done(talk(connection, words)))
         reader = asyncio.create_task(
-            _read_browser_p2p(websocket, coordinator, connection)
+            _read_browser_p2p(websocket, coordinator, connection, words)
         )
         try:
             # Either a room forms or the browser goes away. Waiting on the reader
@@ -5712,9 +5846,12 @@ async def _play_browser_p2p(
             # a future would never notice.
             await asyncio.wait((reader, room), return_when=asyncio.FIRST_COMPLETED)
             if not room.done():
-                return None
+                # They did not play yet, so the study must not go past the game: a
+                # page that loads again comes back to it.
+                raise WebSocketDisconnect()
             assignment = room.result()
             await websocket.send_json(bootstrap_frame(assignment))
+            await seated(assignment)
             await asyncio.wait(
                 (reader, assignment.ended), return_when=asyncio.FIRST_COMPLETED
             )
@@ -5724,11 +5861,32 @@ async def _play_browser_p2p(
             with contextlib.suppress(asyncio.CancelledError):
                 await reader
     finally:
+        words.close()
+        if talking is not None:
+            if connection.talk is None or not connection.talk.done():
+                talking.cancel()  # nobody to talk to: the group did not form
+            with contextlib.suppress(asyncio.CancelledError):
+                await talking
         await coordinator.disconnect(connection)
 
 
+async def _until_done(talk: Awaitable[None]) -> None:
+    """Run the conversation. A fault in it must not stop the match."""
+    try:
+        await talk
+    except Exception as error:
+        log_line(
+            "p2p.conversation_stopped",
+            level=logging.WARNING,
+            error=f"{type(error).__name__}: {error}",
+        )
+
+
 async def _read_browser_p2p(
-    websocket: WebSocket, coordinator: P2PCoordinator, connection: P2PConnection
+    websocket: WebSocket,
+    coordinator: P2PCoordinator,
+    connection: P2PConnection,
+    words: FrameChannel,
 ) -> None:
     """Decode and apply the browser's P2P frames until the socket closes.
 
@@ -5748,6 +5906,10 @@ async def _read_browser_p2p(
         if not isinstance(loaded, dict):
             continue
         message = cast("dict[str, Any]", loaded)
+        if message.get("type") == "lobby":
+            await coordinator.change_lobby(connection, message)
+        elif message.get("type") in words.types:
+            words.offer(message)
         if not is_p2p_frame(message):
             continue
         try:

@@ -77,7 +77,7 @@ from pydantic import Field
 from mug.authoring import Comparison
 from mug.content import order as ordering
 from mug.content.assets import Asset, package_asset, resolve_sheets
-from mug.content.players import Human, Model, Seating
+from mug.content.players import Human, Lobby, Model, Seating
 from mug.content.types import ContentBody, ContentSpec, FormField, FormSpec
 from mug.conversation.workspace import Document
 from mug.game.environments import Derived, EnvFactory, as_factory, derive
@@ -319,6 +319,7 @@ class GameActivity:
     caption: str | None = None
     size: tuple[int, int] | None = None
     chat: Conversation | None = None
+    lobby: Lobby | None = None
     start_button: bool = False
     controls: Any = None
     packages: tuple[str, ...] = ()
@@ -401,6 +402,7 @@ def Game(
     caption: str | None = None,
     size: tuple[int, int] | None = None,
     chat: Any = None,
+    lobby: Lobby | None = None,
     record_observations: bool = False,
     start_button: bool = False,
 ) -> Step:
@@ -479,6 +481,11 @@ def Game(
         A ``Chat(...)`` that runs beside the game, so that the players can talk
         while they play. All rounds of one activity share one conversation. Two
         game activities that are given the same ``Chat`` object also share one.
+    ``lobby``
+        A ``Lobby(...)`` in which people choose their own team and give themselves
+        a nickname before the match. Without it, MUG chooses the group. The game
+        must have ``client_side=True`` and more than one person. With ``chat=``,
+        people can also talk in the lobby.
 
     ``record_observations``
         ``True`` to record the observation of each frame, and the picture of
@@ -509,6 +516,11 @@ def Game(
     _refuse_a_size_that_is_not_one(key, size)
     found = _read_environment(env, action_has_parts=controls is not None)
     if found is None:
+        if lobby is not None:
+            raise ValueError(
+                f"the game {key!r} has a lobby. Write its environment as a class or "
+                "a function, so that MUG can read its agents."
+            )
         return Step(
             Activity(key=key, kind="game"),
             game=env,
@@ -539,6 +551,7 @@ def Game(
         caption=caption,
         size=size,
         chat=talk,
+        lobby=lobby,
         start_button=start_button,
         controls=controls,
         packages=tuple(Path(one).name for one in packages),
@@ -824,6 +837,8 @@ def _refuse_what_cannot_be_played(plays: GameActivity) -> None:
     """
     _refuse_an_execution_it_cannot_run(plays)
     _refuse_a_start_button_it_cannot_show(plays)
+    _refuse_a_lobby_it_cannot_open(plays)
+    _refuse_a_model_beside_a_peer_game(plays)
     _refuse_an_unknown_agent(plays)
     _refuse_rounds_that_cannot_loop(plays)
     _refuse_a_model_that_cannot_reach_a_provider(plays)
@@ -864,6 +879,48 @@ def _refuse_a_start_button_it_cannot_show(plays: GameActivity) -> None:
         raise ValueError(
             f"the game {plays.key!r} has start_button=True and runs on the server. "
             "The button is for a browser game for now (client_side=True)."
+        )
+
+
+def _refuse_a_lobby_it_cannot_open(plays: GameActivity) -> None:
+    """Refuse a lobby whose teams are not the people of the game."""
+    lobby = plays.lobby
+    if lobby is None:
+        return
+    if plays.runs != "browser" or plays.people < 2:
+        # shortcut: only the browser peer game has a lobby; add it to the seats of a
+        # server game when a study needs one there.
+        raise ValueError(
+            f"the game {plays.key!r} has a lobby. A lobby is for a game that two "
+            "people or more play in their browsers for now (client_side=True)."
+        )
+    people = [one for one, seat in (plays.seats or {}).items() if seat == Human()]
+    listed = [agent for team in lobby.teams.values() for agent in team]
+    if sorted(map(str, listed)) != sorted(map(str, people)):
+        raise ValueError(
+            f"the lobby of the game {plays.key!r} must name each person's agent one "
+            f"time. The game seats {people}, and the teams name {listed}"
+        )
+    if not all(lobby.teams.values()):
+        raise ValueError(f"the lobby of the game {plays.key!r} has an empty team")
+    if lobby.team_chat and plays.chat is None:
+        raise ValueError(
+            f"the lobby of the game {plays.key!r} has team_chat=True and the game has "
+            'no conversation. Add chat=Chat("talk").'
+        )
+
+
+def _refuse_a_model_beside_a_peer_game(plays: GameActivity) -> None:
+    """Refuse a model that talks beside a game of several browsers."""
+    if plays.runs != "browser" or plays.people < 2 or plays.chat is None:
+        return
+    if plays.chat.speakers:
+        # shortcut: people only; each person's connection would ask the model, so give
+        # the group one asker when a study needs a model here.
+        raise ValueError(
+            f"the game {plays.key!r} is played in several browsers, and its "
+            "conversation is for the people only. Take the model out of the Chat, or "
+            "run the game on the server."
         )
 
 

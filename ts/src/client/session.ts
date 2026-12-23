@@ -98,6 +98,29 @@ export interface ChatRoomFrame {
   seat: string;
 }
 
+/** One person of a lobby, as the others see them. The name is empty until given. */
+export interface LobbyPerson {
+  name: string;
+  ready: boolean;
+  you: boolean;
+}
+
+/** A lobby in which people choose their own team, as one person sees it. */
+export interface LobbyFrame {
+  type: 'lobby';
+  me: { name: string; team: string | null; ready: boolean };
+  /** How many people the match needs, and how many are here. */
+  size: number;
+  here: number;
+  teams: { name: string; seats: number; people: LobbyPerson[] }[];
+  no_team: LobbyPerson[];
+  /** Why the last change was refused. Only the person who asked reads it. */
+  problem?: string;
+}
+
+/** One change that a person asks the lobby for. */
+export type LobbyChange = { name: string } | { team: string | null } | { ready: boolean };
+
 /** One message the conversation carried, as the participant reads it. */
 export interface ChatMessage {
   type: 'chat';
@@ -278,6 +301,8 @@ export interface SessionHandlers {
   onChatCandidatesAck?(frame: ChatCandidatesAckFrame): void;
   /** The channels this participant is in, named by the mount that formed them. */
   onChatRoom?(frame: ChatRoomFrame): void;
+  /** The lobby before a match changed. */
+  onLobby?(frame: LobbyFrame): void;
   onError(message: string): void;
   onClose(socketEpoch: number): void;
 }
@@ -336,7 +361,8 @@ type IncomingFrame =
   | ChatCandidatesFrame
   | ChatCandidatesErrorFrame
   | ChatCandidatesAckFrame
-  | ChatRoomFrame;
+  | ChatRoomFrame
+  | LobbyFrame;
 
 /** The realtime session over one server. Call `start` to open the first socket. */
 export class ParticipantSession {
@@ -482,6 +508,11 @@ export class ParticipantSession {
       frame['channel'] = channel;
     }
     void this.send(JSON.stringify(frame));
+  }
+
+  /** Ask the lobby for one change: a nickname, a team, or ready. */
+  sendLobby(change: LobbyChange): void {
+    void this.send(JSON.stringify({ type: 'lobby', ...change }));
   }
 
   /** Choose one of the candidate replies, and let the conversation go on from it.
@@ -704,6 +735,9 @@ export class ParticipantSession {
         break;
       case 'chat_room':
         this.config.handlers.onChatRoom?.(message);
+        break;
+      case 'lobby':
+        this.config.handlers.onLobby?.(message);
         break;
       case 'delivery':
         // What the participant carries travels with every step, so a page reads

@@ -20,7 +20,7 @@ re-exported here and a study is written from one import.
 
 from __future__ import annotations
 
-from mug.content.players import Bot, Human, Model
+from mug.content.players import Bot, Human, Lobby, Model
 from mug.content.service import (
     AdvanceFlowCommand,
     FlowState,
@@ -92,6 +92,7 @@ __all__ = [
     "GateControl",
     "Human",
     "Likert",
+    "Lobby",
     "MaterializeFlowCommand",
     "Model",
     "Order",

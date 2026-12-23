@@ -58,6 +58,8 @@ import {
   WorkspaceScreen,
   renderPanes,
   renderComparison,
+  renderLobby,
+  LobbyScreen,
   renderComplete,
   renderInterval,
   renderContent,
@@ -180,6 +182,8 @@ export class ParticipantClient {
   private lockMouse: (() => void) | null = null;
   // What covers a peer game until every player is here.
   private waitingCover: HTMLElement | null = null;
+  // The lobby on the screen, and the match that starts after it.
+  private lobby: { screen: LobbyScreen; then: GameDelivery } | null = null;
   // The two panes of a composed activity, or null when the activity is one screen.
   private panes: Panes | null = null;
   private inputMode: 'server' | 'browser' = 'server';
@@ -392,6 +396,11 @@ export class ParticipantClient {
           this.chatSeat = frame.seat;
           this.chat?.channels(this.chatChannels, frame.seat);
         },
+        onLobby: (frame) => {
+          this.lobby?.screen.show(frame);
+          // Everybody who writes has a name.
+          this.chat?.hold(frame.me.name === '', 'Write a nickname first');
+        },
         onComparisonOptions: (frame) => this.comparison?.present(frame),
         onComparisonError: (frame) => {
           // The key stays: the next try is the same answer, not a second one.
@@ -406,6 +415,12 @@ export class ParticipantClient {
           if (this.p2pEdge === null) {
             this.report('error: P2P bootstrap reached a client without a mesh edge', false);
             return;
+          }
+          // The first frame of the match is the end of the lobby.
+          if (this.lobby !== null) {
+            const { then } = this.lobby;
+            this.lobby = null;
+            this.mountPeerGame(then);
           }
           this.p2pEdge.receive(frame, {
             socketEpoch,
@@ -506,6 +521,7 @@ export class ParticipantClient {
       this.chat = null;
       this.chatChannels = [];
       this.panes = null;
+      this.lobby = null;
       // The activity is over, so the round it could still mount is over with it.
       this.playing = null;
       if (this.renderer) {
@@ -525,7 +541,7 @@ export class ParticipantClient {
         this.assets,
       );
     } else if (delivery.kind === 'game' && (delivery as GameDelivery).mode === 'peer') {
-      void this.startPeerGame(delivery as GameDelivery);
+      this.startPeerGame(delivery as GameDelivery);
     } else if (delivery.kind === 'workspace') {
       this.workspace = renderWorkspace(this.config.app, (text) =>
         this.session.sendDoc(text),
@@ -1014,6 +1030,29 @@ export class ParticipantClient {
     }
   }
 
+  // The two panes of a game with a conversation beside it, with the conversation in
+  // its place and the game's pane empty.
+  private mountPanes(delivery: GameDelivery): Panes {
+    const panes = renderPanes(
+      this.config.app,
+      delivery.chat?.placement ?? 'beside',
+      () => {
+        this.releaseKeys();
+        // A person who writes needs the pointer, and must not turn the view.
+        if (document.pointerLockElement !== null) {
+          document.exitPointerLock();
+        }
+      },
+      delivery.plays !== false,
+      delivery.writes !== false,
+      // Tab goes back to the game, and the mouse with it.
+      () => this.lockMouse?.(),
+    );
+    this.panes = panes;
+    this.startChat(panes.chat, delivery.writes !== false, delivery.chat?.icons ?? {});
+    return panes;
+  }
+
   // One activity that is a game and a conversation at once. The conversation is
   // mounted first, so a message that arrives while the countdown is still running
   // has somewhere to land.
@@ -1029,15 +1068,7 @@ export class ParticipantClient {
     again = false,
   ): Promise<void> {
     if (!again || !this.panes) {
-      const placement = delivery.chat?.placement ?? 'beside';
-      this.panes = renderPanes(
-        this.config.app,
-        placement,
-        () => this.releaseKeys(),
-        delivery.plays !== false,
-        delivery.writes !== false,
-      );
-      this.startChat(this.panes.chat, delivery.writes !== false, delivery.chat?.icons ?? {});
+      this.mountPanes(delivery);
     }
     if (delivery.mode === 'browser') {
       await this.startBrowserGame(delivery);
@@ -1065,19 +1096,45 @@ export class ParticipantClient {
 
   // The mesh is driven by the transport, not by the flow: this only prepares the
   // canvas and the keys, and the executor plays when the room starts.
-  private async startPeerGame(delivery: GameDelivery): Promise<void> {
+  private startPeerGame(delivery: GameDelivery): void {
+    if (delivery.manifest?.mode === 'peer') {
+      this.startMeshPreload(delivery.manifest);
+    }
+    const panes = delivery.chat ? this.mountPanes(delivery) : null;
+    if (delivery.lobby !== true) {
+      this.mountPeerGame(delivery);
+      return;
+    }
+    let host: HTMLElement;
+    if (panes !== null) {
+      panes.inLobby(true);
+      host = paneBody(panes.game);
+    } else {
+      this.config.app.innerHTML = '';
+      host = document.createElement('div');
+      host.className = 'sheet';
+      this.config.app.appendChild(host);
+    }
+    const screen = renderLobby(host, (change) => this.session.sendLobby(change));
+    this.lobby = { screen, then: delivery };
+    this.report('in the lobby', true);
+  }
+
+  private mountPeerGame(delivery: GameDelivery): void {
     this.inputMode = 'browser';
+    this.panes?.inLobby(false);
     this.mountCanvas(delivery.caption, delivery.size);
     const manifest = delivery.manifest;
     if (manifest && manifest.mode === 'peer') {
-      this.startMeshPreload(manifest);
       this.tapped = manifest.input_mode === 'single_keystroke' ? manifest : null;
       if (manifest.controls && this.fitting) {
         this.takeMouse(this.fitting.canvas);
       }
     }
-    this.waitingCover = this.showLoading('Waiting for another player...');
-    this.report('waiting for another player...', true);
+    // After a lobby everybody is known, and only the connections are missing.
+    const words = delivery.lobby ? 'Connecting the players...' : 'Waiting for another player...';
+    this.waitingCover = this.showLoading(words);
+    this.report(words.toLowerCase(), true);
   }
 
   private meshExecutor(): P2PExecutor {

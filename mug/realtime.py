@@ -87,6 +87,7 @@ class FrameChannel:
     def __init__(self, types: frozenset[str]) -> None:
         self.types = types
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.closed = False
 
     async def get(self) -> dict[str, Any] | None:
         """Return the next frame of a subscribed type, or None when closed."""
@@ -98,6 +99,7 @@ class FrameChannel:
 
     def close(self) -> None:
         """Wake the waiting activity with the end of the connection."""
+        self.closed = True
         self._queue.put_nowait(None)
 
 
@@ -408,7 +410,10 @@ async def _run_ready_activities(
     stops rather than read or write a socket that already closed.
     """
     while session.state.pop("run_game", False) and on_game is not None:
-        await on_game(websocket, session)
+        try:
+            await on_game(websocket, session)
+        except WebSocketDisconnect:
+            return False
         if websocket.client_state is not WebSocketState.CONNECTED:
             return False
         await _flush(websocket, session)
