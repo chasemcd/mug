@@ -67,26 +67,29 @@ struct Setup
 {
     const float *floor, *meta;
     const int8_t *flow;
-    int32_t rows, columns, players, soldiers;
+    int32_t rows, columns, players, soldiers, mode;
     float max_seconds;
 };
 static World WorldFor(const Setup *s, float *state)
 {
-    return MakeWorld(state, s->floor, s->meta, s->rows, s->columns, s->players, s->soldiers, s->max_seconds);
+    return MakeWorld(state, s->floor, s->meta, s->rows, s->columns, s->players, s->soldiers, s->max_seconds, 1, s->mode);
 }
 
 extern "C"
 {
-    int arena_state_dim(int players) { return StateDim(players); }
-    int arena_obs_dim(int players) { return ObsDim(players); }
-    int arena_meta_dim() { return META_DIM; }
+    int arena_state_dim(int players, int mode) { return StateDim(players, mode); }
+    int arena_obs_dim(int players, int mode) { return ObsDim(players, mode); }
+    int arena_meta_dim(int mode) { return MetaDim(mode); }
     void arena_start(const Setup *s, float *state) { RoundStart(WorldFor(s, state)); }
-    // One step of the rules: `commands` is [players][7]. Returns the team that won, or -1.
-    int arena_step(const Setup *s, float *state, const float *commands) { return Advance(WorldFor(s, state), commands); }
+    // One tick of the rules: `commands` is [players][7]. Returns the team that won, or -1.
+    int arena_step(const Setup *s, float *state, const float *commands)
+    {
+        return Advance(WorldFor(s, state), commands, true);
+    }
     void arena_observe(const Setup *s, float *state, float *obs)
     {
         for (int p = 0; p < s->players; ++p)
-            Observe(WorldFor(s, state), p, obs + p * ObsDim(s->players));
+            Observe(WorldFor(s, state), p, obs + p * ObsDim(s->players, s->mode));
     }
     void arena_script(const Setup *s, float *state, float *commands)
     {

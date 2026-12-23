@@ -1,0 +1,523 @@
+"""Plant and defuse in the browser: one person or two, and scripted players.
+
+One team carries a spike to site A or B and plants it, and the other team stops them or
+defuses it. Nobody comes back in a round. A match has four rounds, and the teams change
+sides after two. Everything else is the arena of ``study.py``.
+
+Build the arena one time (see ``README.md``), then, from the top folder::
+
+    uv run python -m examples.arena.spike        # one person
+    uv run python -m examples.arena.spike duel   # two people, in two browsers
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from typing import Any
+
+from gymnasium import spaces
+
+from examples.arena.study import (
+    BLUE,
+    CREAM,
+    INK,
+    PACKAGE,
+    PEOPLE,
+    RED,
+    Arena,
+    Duel,
+    Match,
+    actions_of_a_person,
+    controls,
+    draw_body,
+    draw_clock,
+    draw_message,
+    draw_sight,
+    draw_sign,
+    draw_world,
+    files_for,
+    moving_things,
+    panel,
+    team_color,
+)
+from mug import Choice, Form, Game, Human, Page, Study
+
+INSTRUCTIONS = """
+# Plant and defuse
+
+{who}
+
+The **attackers** are red. They carry a spike to **site A** or **site B** and plant it
+there. The **defenders** are blue. They stop them. You play four rounds, and you change
+sides after two.
+
+- The attackers win when the spike goes off, 45 seconds after the plant.
+- The defenders win when they defuse it, or when it is not planted in 100 seconds.
+- A team also wins when all players of the other team are down. After a plant, the
+  defenders must still defuse the spike.
+- A player who is down comes back in the next round.
+
+How to play:
+
+- Move the **mouse** to look around. **W**, **A**, **S** and **D** walk, and **Space**
+  jumps.
+- The **left mouse button** fires a rocket. You have four, and they load again.
+- Hold **E** to plant the spike on the yellow ground of a site (4 seconds), or to defuse
+  it (7 seconds). You cannot walk or fire while you do this.
+- Walk over a spike on the ground to pick it up.
+- **Esc** gives the mouse pointer back. Click the picture to play on.
+"""
+
+ALONE = """You are the **soldier** of your team. Your medic follows you and heals you.
+Two other players play against you."""
+TOGETHER = """You play against **another person**. Each of you is the soldier of a team
+and has a medic. The match starts when the other person is here. Then **click the
+picture**, so that the mouse belongs to the game."""
+
+ROUNDS = 4
+FUSE = 45  # seconds from the plant to the end, as in the rules
+# The scripted players go to site B in these rounds, and to site A in the others.
+OTHER_SITE = (1, 2)
+
+
+class SpikeMatch(Match):
+    """A match of four rounds. After two, each person plays the other side."""
+
+    after_win = 240
+    CHANGES = (*Match.CHANGES, "round", "began", "score", "beeped")
+
+    def make_rules(self) -> Any:
+        from mug_arena import Rules
+
+        return Rules(soldiers=1, medics=1, seconds=100, spike=True)
+
+    def scripted(self) -> Any:
+        return self.rules.scripted(self.state, other_site=self.round in OTHER_SITE)
+
+    def start(self) -> None:
+        super().start()
+        # ``score`` is for the team that attacks first, and for the other one.
+        self.round, self.began, self.score = 0, 0, [0, 0]
+        self.beeped = 0  # when the spike last made a sound
+        self.first_people = getattr(self, "first_people", self.people)
+        self.take_sides()
+
+    def take_sides(self) -> None:
+        """Give each person the soldier of the side that they play in this round."""
+        turned = 2 if self.round >= ROUNDS // 2 else 0
+        self.people = [(player + turned) % 4 for player in self.first_people]
+
+    def go_back(self, kept: dict[str, Any]) -> None:
+        super().go_back(kept)
+        self.take_sides()
+
+    def next_round(self) -> None:
+        time, number, score = self.time, self.round + 1, self.score
+        super().start()
+        self.time, self.steps = time, int(time / self.frames)
+        self.healed = [time] * 4
+        self.round, self.began, self.score = number, time, score
+        self.take_sides()
+
+    def spike(self) -> dict[str, float]:
+        """Return the numbers of the spike, and the seconds on the clock."""
+        from mug_arena import SPIKE, parts
+
+        numbers = parts(self.state, 4)[2].tolist()
+        return {**dict(zip(SPIKE, numbers, strict=True)), "left": float(self.state[-1])}
+
+    def play(self, actions: list[Any]) -> None:
+        if self.winner >= 0 and self.time >= self.won_at + self.after_win:
+            if self.round == ROUNDS - 1:
+                return
+            self.next_round()
+        super().play(actions)
+        spike = self.spike()
+        at = [spike[axis] for axis in "xyz"]
+        if self.won_now():
+            group = self.winner if self.round < ROUNDS // 2 else 1 - self.winner
+            self.score = [won + (team == group) for team, won in enumerate(self.score)]
+            if spike["planted"]:
+                if self.winner == 1:
+                    self.noise("defused", 0)
+                elif spike["left"] <= 0:
+                    self.noise("boom", 0, at)
+        if self.winner >= 0:
+            return
+        if spike["planted"]:
+            # It beeps faster and faster, so a person hears how much time is left.
+            gone = FUSE - spike["left"]
+            often = 1 if gone < 25 else 2 if gone < 35 else 4 if gone < 40 else 8
+            if self.time - self.beeped >= 60 / often:
+                self.beeped = self.time
+                self.noise("beep", 0, at)
+        if spike["user"] >= 0 and self.time % 20 == 0:
+            self.noise("key", 0, at)
+
+    def goals_changed(self, before: list[Any], now: list[Any]) -> None:
+        from mug_arena import SPIKE
+
+        carrier, planted = SPIKE.index("carrier"), SPIKE.index("planted")
+        if now[planted] > before[planted]:
+            self.noise("planted", 0)
+        elif now[carrier] >= 0 > before[carrier]:
+            self.noise("reload", int(now[carrier]), hears=int(now[carrier]))
+
+    def over(self) -> bool:
+        return self.round == ROUNDS - 1 and super().over()
+
+    # The longest match: each round has its time to plant, the fuse, and its end.
+    length = ROUNDS * ((100 + FUSE) * 60 + after_win + 10)
+
+
+class SpikeArena(Arena):
+    """A match for one person, who attacks first."""
+
+    def make_match(self, people: list[int]) -> Any:
+        return SpikeMatch(people)
+
+    def make_actions(self) -> Any:
+        return actions_of_a_person(use=spaces.Discrete(2))
+
+
+class SpikeDuel(Duel):
+    """A match for two people. The person ``red`` attacks first."""
+
+    def make_match(self, people: list[int]) -> Any:
+        return SpikeMatch(people)
+
+    def action_space(self, agent: Any) -> Any:
+        return actions_of_a_person(use=spaces.Discrete(2))
+
+
+def spike_arena() -> Any:
+    """Make the match for one person."""
+    return SpikeArena()
+
+
+def spike_duel() -> Any:
+    """Make the match for two people."""
+    return SpikeDuel()
+
+
+def spike_controls(keys: Any, mouse: Any) -> dict[str, Any]:
+    """Make the action of one frame from the keys and the mouse."""
+    return {**controls(keys, mouse), "use": int("e" in keys)}
+
+
+def spike_scene(env: Any) -> dict[str, Any]:
+    """Give what the picture needs."""
+    match, seen = env.match, moving_things(env)
+    land = match.rules.land
+    spike = match.spike()
+    spike["at"] = land.place(*(spike[axis] for axis in "xyz"))
+    if spike["carrier"] >= 0:
+        spike["at"] = seen["players"][int(spike["carrier"])]["at"]
+    left, low = land.origin
+    return {
+        **seen,
+        "spike": spike,
+        "blinks": match.time - match.beeped < 7,
+        "sites": [land.place(*middle) for middle in land.middles],
+        "grounds": [
+            [
+                (one - (low if n % 2 else left)) / land.cell
+                for n, one in enumerate(zone[:4])
+            ]
+            for zone in land.zones
+        ],
+        "size": land.floor.shape,
+        "round": match.round,
+        "score": match.score,
+        "age": match.time - match.began,  # of the round, in frames
+        "ended": match.time - match.won_at if match.winner >= 0 else 0,
+    }
+
+
+def draw_spike(surface: Any, seen: Any, me: Any, player: int) -> None:
+    """Draw the spike, the signs over the sites, and the end of the fuse."""
+    spike, team = seen["spike"], player // 2
+    carrier, planted = int(spike["carrier"]), spike["planted"] > 0
+    x, y, z = spike["at"]
+    went_off = seen["winner"] == 0 and planted and spike["left"] <= 0
+    if went_off:
+        draw_boom(surface, (x, y, z), seen["ended"])
+    elif spike["user"] >= 0 or carrier < 0:
+        if carrier == player:  # the person sees it in front of their feet
+            x, y = x + 0.8 * math.cos(me["view"]), y + 0.8 * math.sin(me["view"])
+        surface.model("spike", "spike", at=(x, y, z))
+        bright = seen["blinks"] or not planted
+        light = "#ff4b2e" if planted else "#ffd166"
+        surface.capsule(
+            "spike-light", at=(x, y, z + 0.1), radius=0.1, height=0.54, color=light,
+            alpha=0.95 if bright else 0.4, glow=True,
+        )  # fmt: skip
+        if planted and bright and seen["winner"] < 0:
+            surface.disc(
+                "spike-ring", at=(x, y, z + 0.03), radius=0.9, color=light, alpha=0.35,
+                glow=True,
+            )  # fmt: skip
+    elif carrier != player:
+        # On the back of the player that carries it.
+        one = seen["players"][carrier]
+        back = (
+            x - 0.3 * math.cos(one["yaw"]),
+            y - 0.3 * math.sin(one["yaw"]),
+            z + 0.95,
+        )
+        surface.model("spike", "spike", at=back, yaw=one["yaw"], scale=0.6)
+    if seen["winner"] >= 0:
+        return
+    if planted:
+        word = "DEFUSE" if team else "PROTECT"
+        draw_sign(surface, "sign-spike", word, (x, y, z + 2.6), me, "#ff8a5c")
+        return
+    for name, (east, north, floor) in zip("AB", seen["sites"], strict=True):
+        at = (east, north, floor + 4)
+        draw_sign(surface, f"sign-{name}", name, at, me, "#ffc04d")
+    if team == 0 and carrier < 0:
+        draw_sign(surface, "sign-spike", "SPIKE", (x, y, z + 1.6), me, "#ffd166")
+
+
+def draw_boom(surface: Any, at: Any, age: int) -> None:
+    """Draw the spike that goes off: a ball of light that grows over the site, and
+    then smoke. ``age`` is in frames."""
+    x, y, z = at
+    grown = 1 - (1 - min(1, age / 70)) ** 3
+    fades = max(0.0, 1 - age / 150)
+    shells = (("#fff6d8", 0.45, 0.9), ("#ffb03b", 0.75, 0.6), ("#e8641b", 1, 0.35))
+    for number, (color, wide, alpha) in enumerate(shells):
+        if fades > 0:
+            surface.sphere(
+                f"boom-{number}", at=(x, y, z + 0.5), radius=0.3 + 13 * grown * wide,
+                color=color, alpha=round(alpha * fades, 2), glow=True,
+            )  # fmt: skip
+    if age > 12:
+        for ball in range(14):
+            turn, up = ball * 2.4, (ball % 5) / 4
+            out = 8 * grown * (1.1 - 0.6 * up)
+            surface.sphere(
+                f"cloud-{ball}",
+                at=(
+                    x + out * math.cos(turn),
+                    y + out * math.sin(turn),
+                    z + 0.8 + 7 * grown * up + age * 0.01,
+                ),
+                radius=0.8 + 1.7 * grown,
+                color="#8d8478",
+                alpha=round(max(0.0, 0.8 * (1 - age / 235)), 2),
+            )
+
+
+def ring_of(x: float, y: float, size: float, count: int = 12) -> list[Any]:
+    """Return the corners of a round shape. The picture is 16 by 9."""
+    turns = [2 * math.pi * one / count for one in range(count)]
+    return [(x + size * math.cos(a) * 9 / 16, y + size * math.sin(a)) for a in turns]
+
+
+def draw_plan(surface: Any, seen: Any, player: int) -> None:
+    """Draw the map from above, with the team of the person and what they know."""
+    left, top, wide, high = 0.015, 0.027, 0.17, 0.17 * 16 / 9
+    rows, columns = seen["size"]
+    panel(surface, left, top, wide, high, INK)
+    surface.image(image_name="plan-pd_split", x=left, y=top, w=wide, h=high)
+
+    def at(x: float, y: float) -> tuple[float, float]:
+        return left + wide * x / columns, top + high * (1 - y / rows)
+
+    for name, (x, y, _) in zip("AB", seen["sites"], strict=True):
+        across, down = at(x, y)
+        surface.text(
+            text=name, x=across - 0.005, y=down + 0.011, font_size=17, color=INK
+        )
+    team, spike = player // 2, seen["spike"]
+    if team == 0 or spike["planted"]:
+        across, down = at(*spike["at"][:2])
+        color = "#ff4b2e" if spike["planted"] else "#ffd166"
+        surface.polygon(points=ring_of(across, down, 0.017), color=INK)
+        surface.polygon(points=ring_of(across, down, 0.014), color=color)
+    for number in (team * 2 + 1, team * 2):
+        one = seen["players"][number]
+        if one["health"] <= 0:
+            continue
+        across, down = at(*one["at"][:2])
+        color = "#ffffff" if number == player else team_color(team)
+        if number != player:
+            surface.polygon(points=ring_of(across, down, 0.009), color=color)
+            continue
+        # An arrow that points where the person looks.
+        corners = []
+        for turn, size in ((0, 0.018), (2.5, 0.014), (-2.5, 0.014)):
+            a = one["view"] + turn
+            corners.append(
+                (across + size * math.cos(a) * 9 / 16, down - size * math.sin(a))
+            )
+        surface.polygon(points=corners, color=color)
+
+
+def draw_top(surface: Any, seen: Any, player: int) -> None:
+    """Draw the clock or the light of the spike, the rounds that each side won, and who
+    still lives."""
+    spike = seen["spike"]
+    if spike["planted"]:
+        # Nobody sees the time of the fuse. A person must listen to the spike.
+        panel(surface, 0.455, 0.025, 0.09, 0.062, "#5b2a24")
+        size = 0.024 if seen["blinks"] else 0.017
+        surface.polygon(points=ring_of(0.5, 0.056, size), color="#ff4b2e")
+        surface.polygon(points=ring_of(0.5, 0.056, 0.009), color=CREAM)
+    else:
+        draw_clock(surface, max(0, math.ceil(spike["left"])))
+    team = player // 2
+    # The people change sides, and their score goes with them.
+    group = team if seen["round"] < ROUNDS // 2 else 1 - team
+    for side, x in ((team, 0.41), (1 - team, 0.55)):
+        won = seen["score"][group if side == team else 1 - group]
+        panel(surface, x, 0.025, 0.04, 0.062, team_color(side))
+        surface.text(text=str(won), x=x + 0.0125, y=0.071, font_size=28, color=CREAM)
+        for place in range(2):
+            lives = seen["players"][2 * side + place]["health"] > 0
+            at = x + 0.002 + 0.02 * place
+            surface.rect(x=at, y=0.1, w=0.016, h=0.012, color=INK)
+            if lives:
+                color = team_color(side)
+                surface.rect(x=at + 0.001, y=0.102, w=0.014, h=0.008, color=color)
+
+
+def draw_work(surface: Any, seen: Any, player: int, watched: int) -> None:
+    """Draw what the person can do with the spike now, or how far it is. A person who
+    is down sees how far their medic is."""
+    spike, me = seen["spike"], seen["players"][watched]
+    if seen["winner"] >= 0 or me["health"] <= 0:
+        return
+    planted, team = spike["planted"] > 0, player // 2
+    if spike["user"] == watched:
+        panel(surface, 0.38, 0.66, 0.24, 0.05, INK)
+        wide = 0.236 * min(1, spike["progress"])
+        color = "#3b7f9e" if planted else "#b87a10"
+        surface.rect(x=0.382, y=0.664, w=wide, h=0.042, color=color)
+        if planted:  # from here on, the first half is kept
+            surface.rect(x=0.4995, y=0.664, w=0.001, h=0.042, color=CREAM)
+        word = "DEFUSING" if planted else "PLANTING"
+        surface.text(text=word, x=0.463, y=0.694, font_size=20, color=CREAM)
+        return
+    if watched != player:
+        return
+    x, y, z = me["at"]
+    word = ""
+    if team == 1 and planted:
+        near = math.dist((x, y), spike["at"][:2]) < 2 and abs(z - spike["at"][2]) < 2
+        word = "Hold E to defuse" if near else ""
+    elif spike["carrier"] == player:
+        on_site = any(
+            left <= x <= right and low <= y <= high and abs(z - site[2]) < 2.5
+            for (left, low, right, high), site in zip(
+                seen["grounds"], seen["sites"], strict=True
+            )
+        )
+        word = "Hold E to plant" if on_site else ""
+        panel(surface, 0.415, 0.9, 0.17, 0.052, "#ffb629")
+        words = "YOU HAVE THE SPIKE"
+        surface.text(text=words, x=0.429, y=0.934, font_size=16, color=INK)
+    if word:
+        panel(surface, 0.42, 0.66, 0.16, 0.05, INK)
+        at = 0.5 - 0.0045 * len(word)
+        surface.text(text=word, x=at, y=0.694, font_size=20, color=CREAM)
+
+
+def draw_words(surface: Any, seen: Any, player: int, watched: int) -> None:
+    """Draw how a round starts and ends, and what a person sees who is down."""
+    spike, team, winner = seen["spike"], player // 2, seen["winner"]
+    large, small, color = "", "", team_color(team)
+    if winner >= 0:
+        if winner == 0:
+            off = spike["planted"] and spike["left"] <= 0
+            small = "The spike went off" if off else "The defenders are down"
+        elif spike["planted"]:
+            small = "The spike is defused"
+        else:
+            small = (
+                "The time is over" if spike["left"] <= 0 else "The attackers are down"
+            )
+        large = "ROUND WON" if winner == team else "ROUND LOST"
+        if seen["round"] == ROUNDS - 1:
+            group = 1 - team
+            mine, theirs = seen["score"][group], seen["score"][1 - group]
+            large = (
+                "DRAW" if mine == theirs else "YOU WIN" if mine > theirs else "YOU LOSE"
+            )
+            large += f"  {mine} : {theirs}"
+        color = BLUE if winner else RED
+    elif seen["age"] < 240:
+        large = "YOU DEFEND" if team else "YOU ATTACK"
+        small = "Stop the spike at A and B" if team else "Take the spike to site A or B"
+        small = f"Round {seen['round'] + 1} of {ROUNDS}:  {small}"
+    elif seen["players"][player]["health"] <= 0:
+        words = "You are down until the next round"
+        if watched != player:
+            words += ". You see what your medic sees"
+        wide = 0.0083 * len(words) + 0.03
+        panel(surface, 0.5 - wide / 2, 0.84, wide, 0.05, INK)
+        at = 0.5 - wide / 2 + 0.015
+        surface.text(text=words, x=at, y=0.873, font_size=18, color=CREAM)
+    if large:
+        draw_message(surface, large, color)
+        wide = 0.0083 * len(small) + 0.03
+        panel(surface, 0.5 - wide / 2, 0.42, wide, 0.045, INK)
+        surface.text(
+            text=small, x=0.5 - wide / 2 + 0.015, y=0.45, font_size=18, color=CREAM
+        )
+
+
+def spike_render(surface: Any, step: Any) -> None:
+    """Draw the match through the eyes of the person. A person who is down sees what
+    the medic of the team sees."""
+    seen, player = step.info["scene"], step.info["player"]
+    players = seen["players"]
+    mate = player + 1
+    is_down = players[player]["health"] <= 0 < players[mate]["health"]
+    watched = mate if is_down else player
+    me = players[watched]
+    works = seen["spike"]["user"] == player
+    draw_world(surface, seen, player, "pd_split", watched=watched, hands=not works)
+    draw_spike(surface, seen, me, player)
+    draw_sight(surface, players[player])
+    draw_plan(surface, seen, player)
+    draw_top(surface, seen, player)
+    draw_work(surface, seen, player, watched)
+    draw_body(surface, players[player], player)
+    draw_words(surface, seen, player, watched)
+
+
+def spike_study(two_people: bool = False) -> Study:
+    """Return the ordered activities one participant walks through."""
+    who = TOGETHER if two_people else ALONE
+    return Study(
+        Form(
+            "consent",
+            Choice(
+                "agree",
+                "I have read the information sheet and agree to take part.",
+                ["yes", "no"],
+            ),
+        ),
+        Page("instructions", INSTRUCTIONS.format(who=who)),
+        Game(
+            "spike",
+            spike_duel if two_people else spike_arena,
+            client_side=True,
+            seats={agent: Human() for agent in (PEOPLE if two_people else ["agent"])},
+            controls=spike_controls,
+            scene=spike_scene,
+            render=spike_render,
+            assets=files_for("pd_split"),
+            packages=[str(PACKAGE)],
+            size=(1120, 630),
+            start_button=not two_people,  # two people start at the same time
+        ),
+        Page("debrief", "# Thank you\n\nThat is the end of the study."),
+    )
+
+
+if __name__ == "__main__":
+    spike_study(two_people="duel" in sys.argv[1:]).run()

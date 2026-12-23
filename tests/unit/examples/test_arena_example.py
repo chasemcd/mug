@@ -55,11 +55,11 @@ def test_the_arena_gets_each_turn_and_each_short_click(match: Any) -> None:
     from examples.arena.study import scene
 
     start = scene(match)["players"][0]["view"]
-    for frame in range(18):  # 18 frames are 5 steps of the arena
+    for frame in range(18):  # 18 frames are 20 steps of the arena
         match.step({**STILL, "turn": 0.01, "fire": int(frame == 1)})
         yaw = scene(match)["players"][0]["view"]
         assert yaw == pytest.approx(start + 0.01 * (frame + 1), abs=1e-5)
-    assert match.match.steps == 5
+    assert match.match.steps == 20
     assert scene(match)["players"][0]["clip"] == 3
 
 
@@ -76,27 +76,30 @@ def test_a_team_that_takes_all_the_points_wins(match: Any) -> None:
 
 
 def test_a_person_on_the_plate_of_a_point_takes_it(match: Any) -> None:
-    from mug_arena import MIDDLES, parts
+    from mug_arena import parts
 
     for number, before in ((2, 1), (3, 2), (4, 3)):
         match.reset()
         players, _, points = parts(match.match.state, 4)
         points[:, 0] = [0 if one <= before else 1 for one in range(5)]
         players[1:, 8], players[1:, 9] = 0, 1000  # the others are dead
-        players[0, :3] = MIDDLES[number]
+        players[0, :3] = match.match.rules.land.middles[number]
         match.step(STILL)
         for _ in range(8):
             match.step(STILL)
         assert points[number, 1] == 0 and points[number, 2] > 0
 
 
-def test_two_people_play_one_match_with_late_messages() -> None:
+@pytest.mark.parametrize("game", ["arena", "spike"])
+def test_two_people_play_one_match_with_late_messages(game: str) -> None:
     """The program that the browsers get, played by two peers whose messages need 5
     frames. Both turn, walk and shoot, and both must have the same match."""
     pytest.importorskip("mug_arena")
+    from examples.arena.spike import spike_study
     from examples.arena.study import arena_study
 
-    plays = arena_study(two_people=True).game_activities["arena"]
+    study = (arena_study if game == "arena" else spike_study)(two_people=True)
+    plays = study.game_activities[game]
     spec = peer_game_for(plays)
     manifest = browser_mesh_manifest(spec)
     handles = ("handle_a", "handle_b")
@@ -243,12 +246,14 @@ def test_healing_is_heard_only_when_it_gives_health(match: Any) -> None:
 
 
 def test_nobody_goes_through_a_wall(match: Any) -> None:
-    from mug_arena import CELL, ORIGIN, parts
+    from mug_arena import parts
 
-    from examples.arena.study import floor_at, out_of_walls, scene
+    from examples.arena.study import out_of_walls, scene
+
+    land = match.match.rules.land
 
     # A thin wall: one wall cell with floor of nearly the same height on both sides.
-    ground = match.match.rules.floor
+    ground = land.floor
     row, column = next(
         (r, c)
         for r in range(ground.shape[0])
@@ -259,12 +264,12 @@ def test_nobody_goes_through_a_wall(match: Any) -> None:
     players = parts(match.match.state, 4)[0]
     before = players.copy()
     before[0, :3] = [
-        ORIGIN[0] + (column - 0.2) * CELL,
-        ORIGIN[1] + (row + 0.5) * CELL,
+        land.origin[0] + (column - 0.2) * land.cell,
+        land.origin[1] + (row + 0.5) * land.cell,
         ground[row, column - 1],
     ]
     now = before.copy()
-    now[0, 0] += 1.4 * CELL  # a blast threw the player to the other side
+    now[0, 0] += 1.4 * land.cell  # a blast threw the player to the other side
     match.match.stop_at_walls(before, now)
     assert now[0, 0] == before[0, 0]
 
@@ -277,10 +282,12 @@ def test_nobody_goes_through_a_wall(match: Any) -> None:
         x, y, z = scene(match)["players"][0]["at"]
         for turn in range(8):
             east, north = 0.1 * math.cos(turn), 0.1 * math.sin(turn)
-            assert floor_at(x + east, y + north) < z + 1.36
+            assert land.height(x + east, y + north) < z + 1.36
     # A place that is a little inside a wall comes out of it.
-    x, y, z = float(column) + 0.1, row + 0.5, ground[row, column - 1] / CELL
-    assert out_of_walls(x, y, z, 0.2)[0] == pytest.approx(column - 0.2, abs=1e-5)
+    x, y, z = float(column) + 0.1, row + 0.5, ground[row, column - 1] / land.cell
+    assert out_of_walls(land.height, x, y, z, 0.2)[0] == pytest.approx(
+        column - 0.2, abs=1e-5
+    )
 
 
 def test_each_rocket_ends_in_a_blast(match: Any) -> None:

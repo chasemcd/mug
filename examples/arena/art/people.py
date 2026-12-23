@@ -7,6 +7,7 @@ one cell of the map (a player is about 1.7 units high).
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -384,6 +385,29 @@ def plate() -> Figure:
     return made
 
 
+def spike() -> Figure:
+    """Make the spike: a round foot, three posts and a pointed cap. The game draws the
+    light between the posts, because it blinks."""
+    made = Figure()
+    root = made.part("spike")
+    for color, low, high, wide in (
+        ("#3a3f45", 0.0, 0.08, (0.24, 0.21)),
+        ("#d9a520", 0.08, 0.12, (0.19, 0.19)),
+        ("#3a3f45", 0.6, 0.66, (0.17, 0.19)),
+        ("#d9a520", 0.66, 0.7, (0.17, 0.17)),
+        ("#3a3f45", 0.7, 0.9, (0.15, 0.03)),
+    ):
+        faces, across = tube([(0, 0, low), (0, 0, high)], [(w, w) for w in wide])
+        blank = np.zeros((len(faces), 4, 2))
+        made.add(root, made.metal, faces, across, rgb(color), blank)
+    for turn in np.arange(3) * 2 * np.pi / 3:
+        x, y = 0.15 * np.cos(turn), 0.15 * np.sin(turn)
+        made.piece(
+            root, "#6b7075", [(x, y, 0.1), (x, y, 0.62)], [0.028, 0.028], metal=True
+        )
+    return made
+
+
 def brick(color: str) -> Figure:
     """Make a toy brick with six studs. A player who dies falls apart into these."""
     made = Figure()
@@ -414,3 +438,9 @@ def build(folder: Path) -> None:
     for team in ("red", "blue"):
         hands(team).save(folder / f"hands-{team}.glb")
     plate().save(folder / "plate.glb")
+    spike().save(folder / "spike.glb")
+
+
+if __name__ == "__main__":
+    # python -m examples.arena.art.people folder
+    build(Path(sys.argv[1]))

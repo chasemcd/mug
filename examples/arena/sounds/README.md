@@ -18,3 +18,7 @@ them to the public domain (CC0), so no credit is necessary. We cut and mixed the
 | `back` | [Cure magic](https://opengameart.org/content/cure-magic) |
 | `capture`, `lose` | A bell and a gong from [100 CC0 SFX](https://opengameart.org/content/100-cc0-sfx) by rubberduck |
 | `win` | [Win sound effect](https://opengameart.org/content/win-sound-effect) by Listener |
+| `boom` | `blast`, much slower and lower |
+
+We made `beep`, `key`, `planted` and `defused` with short tones, because the spike is an
+electronic thing. They have no other source.

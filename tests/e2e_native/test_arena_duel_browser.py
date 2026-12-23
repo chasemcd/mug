@@ -19,7 +19,6 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,16 +29,28 @@ from playwright.sync_api import Browser, BrowserType, Page, Route
 from test_3d_game_browser import _episode
 from test_arena_browser import _TURN
 
-from examples.arena.study import PEOPLE, Duel, controls, render, scene
+from examples.arena.spike import (
+    SpikeDuel,
+    spike_controls,
+    spike_render,
+    spike_scene,
+)
+from examples.arena.study import (
+    PACKAGE,
+    PEOPLE,
+    Duel,
+    controls,
+    files_for,
+    render,
+    scene,
+)
 from mug import Game, Human, Study
 from mug import Page as Words
-from mug.content.assets import Asset
 from mug.game.trajectory import read_trajectory
 from mug.kernel import ArtifactRef
 from mug.storage import InMemoryStore
 
 pytest.importorskip("mug_arena")
-DIST = Path(__file__).parents[2] / "examples/arena/dist"
 FRAMES = 480
 
 
@@ -63,21 +74,31 @@ def short_duel() -> Any:
     return made
 
 
-def _study() -> Study:
+def short_spike_duel() -> Any:
+    made = SpikeDuel()
+    made.max_steps = 480
+    return made
+
+
+GAMES = {
+    "duel": ("cp_sunshine", short_duel, controls, scene, render),
+    "spike": ("pd_split", short_spike_duel, spike_controls, spike_scene, spike_render),
+}
+
+
+def _study(name: str) -> Study:
+    land, make, act, see, draw = GAMES[name]
     return Study(
         Game(
-            "duel",
-            short_duel,
+            name,
+            make,
             client_side=True,
             seats={agent: Human() for agent in PEOPLE},
-            controls=controls,
-            scene=scene,
-            render=render,
-            assets=[
-                Asset(one.stem, str(one))
-                for one in [*DIST.glob("*.glb"), *DIST.parent.glob("sounds/*.mp3")]
-            ],
-            packages=[str(DIST / "mug_arena-0.1.0-py3-none-any.whl")],
+            controls=act,
+            scene=see,
+            render=draw,
+            assets=files_for(land),
+            packages=[str(PACKAGE)],
             size=(480, 270),
         ),
         Words("end", "The end."),
@@ -92,7 +113,7 @@ def _without_the_last_call(route: Route) -> None:
 
 @contextmanager
 def _playing(
-    browsers: list[Browser], store: InMemoryStore, link: Impairment
+    browsers: list[Browser], store: InMemoryStore, link: Impairment, name: str = "duel"
 ) -> Iterator[tuple[list[Page], list[str]]]:
     """Serve the study and bring the two people into one running match. Give their
     pages, and the parts of the match that were sent to the server."""
@@ -102,7 +123,7 @@ def _playing(
         if isinstance(text, str) and "p2p_capture_submission" in text:
             parts.append(text)
 
-    with serving(_study(), store=store) as address:
+    with serving(_study(name), store=store) as address:
         pages: list[Page] = []
         for one in browsers:
             context = one.new_context(viewport={"width": 700, "height": 500})
@@ -139,12 +160,14 @@ def _values(store: InMemoryStore, episode: dict[str, Any]) -> list[Any]:
     )
 
 
+@pytest.mark.parametrize("name", GAMES)
 def test_two_people_have_one_match_over_a_bad_connection(
     two_browsers: list[Browser],
+    name: str,
 ) -> None:
     store = InMemoryStore()
     link = Impairment(latency_ms=80, jitter_ms=30, loss=0.05)
-    with _playing(two_browsers, store, link) as (pages, parts):
+    with _playing(two_browsers, store, link, name) as (pages, parts):
         for page in pages:
             page.keyboard.down("w")
         for turn in range(10):
@@ -161,7 +184,7 @@ def test_two_people_have_one_match_over_a_bad_connection(
         frames = _values(store, episode)
     assert len(parts) == 2  # one while they played, and one at the end
     # The room finishes only when the two digests of the whole match are the same.
-    assert episode["authority"] == "peer" and episode["activity_key"] == "duel"
+    assert episode["authority"] == "peer" and episode["activity_key"] == name
     assert episode["frame_count"] == len(frames) == FRAMES
     assert all(count["dropped"] > 0 and count["late"] > 0 for count in hurt)
     assert max(said) > 5, "nothing was corrected, so nothing was late"

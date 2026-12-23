@@ -4,7 +4,16 @@ These documents use ASD-STE100 Simplified Technical English.
 
 A small team shooter in the browser of the participant. The person is the red soldier,
 and scripted players of the arena play the other three. In a duel, a second person is the
-blue soldier, and each of the two has a scripted medic. The rules are the arena's own C
+blue soldier, and each of the two has a scripted medic.
+
+There are two games, each on its own map:
+
+- **Control points** (`study.py`): take the five points of the map.
+- **Plant and defuse** (`spike.py`): the attackers bring a spike to site A or B, plant it
+  and protect it until it goes off. The defenders stop them or defuse it. A match has four
+  rounds, and the people change sides after two. Hold **E** to plant or to defuse.
+
+The rules are the arena's own C
 code, compiled to WebAssembly. The server plays each run again with the same rules and
 compares the two, so a recorded run is a checked run.
 
@@ -13,15 +22,18 @@ compares the two, so a recorded run is a checked run.
 examples/arena/build.sh path/to/experimentation/arena
 uv run python -m examples.arena.study        # one person
 uv run python -m examples.arena.study duel   # two people: open it in two browser windows
+uv run python -m examples.arena.spike        # plant and defuse, one person
+uv run python -m examples.arena.spike duel   # plant and defuse, two people
 ```
 
-The arena is not public. `build.sh` reads its rules (`native/arena.h`) and its map, and
+The arena is not public. `build.sh` reads its rules (`native/arena.h`) and its two maps, and
 writes the result to `examples/arena/dist`, which git ignores. **Build again when the
 arena changes.**
 
 | File | What it holds |
 | --- | --- |
-| `study.py` | The game for one person, the controls, the drawing, the pages |
+| `study.py` | Control points: the match, the controls, the drawing, the pages |
+| `spike.py` | Plant and defuse: the rounds, the spike, its signs and its display. It uses the match and the drawing of `study.py` |
 | `package/` | The Python package around the C rules. It has its own `sin`, `cos` and `atan2`, because the browser and the server must get the same last digit |
 | `art/` | Code that makes the art: textures, the town, the players. No file of Team Fortress 2 is used |
 | `sounds/` | Recorded sounds from the public domain. Its README names each source |
@@ -50,4 +62,6 @@ again (rollback, as in GGPO). For this, `Duel` gives its whole state and takes i
 ## What is not done
 
 - The other players follow the arena's script. Trained policies do not play yet.
+- In plant and defuse, the scripted players go to site A in rounds 1 and 4 and to site B in
+  rounds 2 and 3. A person who plays often can learn this.
 - There is no music.

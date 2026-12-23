@@ -17,8 +17,8 @@ from typing import Any
 
 import numpy as np
 
-from examples.arena.art import people, textures
-from examples.arena.art.models import Model, box, flat, rgb
+from examples.arena.art import textures
+from examples.arena.art.models import Model, box, flat, png, rgb
 
 STEP = 36.0  # a person walks up this much, so a floor that is this near is joined
 NEAR = 8  # cells: a wall that is farther from each floor is not drawn
@@ -108,6 +108,7 @@ class Town(Model):
         self.light = self.material(unlit=True)
 
         self.plan()
+        self.find_crates()
         self.draw_floors()
         self.draw_walls()
         self.draw_roofs()
@@ -161,6 +162,35 @@ class Town(Model):
                     self.is_post |= cells
             elif cells.sum() <= 40:
                 self.top[cells] = self.high[cells].max() + self.dice.uniform(3.6, 4.4)
+
+    def find_crates(self) -> None:
+        """Find the small floors that are higher than all the ground around them. A
+        person sees each as a pile of boxes to stand behind."""
+        self.is_crate = np.zeros_like(self.is_floor)
+        seen = np.zeros_like(self.is_floor)
+        for start in np.argwhere(self.is_floor).tolist():
+            if seen[tuple(start)]:
+                continue
+            seen[tuple(start)] = True
+            cells, todo, is_high = [], [start], True
+            while todo:
+                r, c = todo.pop()
+                cells.append((r, c))
+                for near in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                    if not (
+                        0 <= near[0] < self.rows
+                        and 0 <= near[1] < self.columns
+                        and self.is_floor[near]
+                    ):
+                        continue
+                    up = self.floor[near] - self.floor[r, c]
+                    if abs(up) > self.step:
+                        is_high &= bool(up < 0)
+                    elif not seen[near]:
+                        seen[near] = True
+                        todo.append(near)
+            if is_high and len(cells) <= 16:
+                self.is_crate[tuple(np.transpose(cells))] = True
 
     def corner(self, r: int, c: int, up: int, right: int) -> float:
         """Return the height of one corner of a floor cell: the mean of the floors
@@ -245,6 +275,13 @@ class Town(Model):
                 for left, low, right, high, floor, roof in self.zones
             ):
                 color = rgb("#f0b429") * tone
+            if self.is_crate[r, c]:
+                places = [
+                    (c + right, r + up, heights[n])
+                    for n, (up, right) in enumerate(AROUND)
+                ]
+                self.face(self.crate, places, rgb("#d0a469") * tone, AROUND)
+                continue
             is_square = np.sin(r * 0.11 + 1) * np.sin(c * 0.13 + 2) > 0.35
             material = self.bricks if is_square else self.paving
             repeat = 3.2 if is_square else 4.0
@@ -274,6 +311,15 @@ class Town(Model):
                 if max(high[0] - low[0], high[1] - low[1]) < 0.02:
                     continue
                 high = max(low[0], high[0]), max(low[1], high[1])
+                if self.is_crate[other]:
+                    tall = max(1, round(high[0] - low[0]))
+                    uv = [(0, tall), (1, tall), (1, 0), (0, 0)]
+                    corners = [
+                        (*places[0], low[0]), (*places[1], low[1]),
+                        (*places[1], high[1]), (*places[0], high[0]),
+                    ]  # fmt: skip
+                    self.face(self.crate, corners, rgb("#c99a5e"), uv)
+                    continue
                 color = self.mixed(r, RED_STONE, BLUE_STONE)
                 lip = tuple(max(low[n], high[n] - 0.14) for n in (0, 1))
                 self.upright(self.stone, *places, low, lip, color, 3, (0.62, 0.95))
@@ -674,10 +720,27 @@ class Town(Model):
             self.block(self.paint, low, high, rgb(CLOTH[team]))
 
 
+def plan(floor: Any, zones: Any) -> Any:
+    """Return the map from above, as a picture: a higher floor is lighter, and the
+    zones are yellow. It has 6 pixels for each cell, and the blue side is at the top."""
+    is_floor = floor < SOLID
+    low, high = floor[is_floor].min(), floor[is_floor].max()
+    light = 0.42 + 0.4 * (np.where(is_floor, floor, low) - low) / (high - low)
+    shown = light[..., None] * rgb("#e8dcc4")
+    y, x = np.indices(floor.shape) + 0.5
+    for left, down, right, up, *_ in zones:
+        inside = (x > left) & (x < right) & (y > down) & (y < up)
+        shown[inside] = light[inside][:, None] * rgb("#ffb629") * 1.25
+    shown[~is_floor] = rgb("#2b2622")
+    return np.repeat(np.repeat(shown[::-1], 6, 0), 6, 1)
+
+
 if __name__ == "__main__":
-    # python -m examples.arena.art.town map.npz folder
+    # python -m examples.arena.art.town name-of-the-map.npz folder
     given = np.load(sys.argv[1])
     cell = float(given["cell"])
-    zones = (given["points"] - [*given["origin"], *given["origin"], 0, 0]) / cell
-    Town(given["floor"], cell, zones).save(Path(sys.argv[2]) / "map.glb")
-    people.build(Path(sys.argv[2]))
+    zones = given["sites" if "sites" in given else "points"]
+    zones = (zones - [*given["origin"], *given["origin"], 0, 0]) / cell
+    name, folder = Path(sys.argv[1]).stem, Path(sys.argv[2])
+    Town(given["floor"], cell, zones).save(folder / f"map-{name}.glb")
+    (folder / f"plan-{name}.png").write_bytes(png(plan(given["floor"], zones)))

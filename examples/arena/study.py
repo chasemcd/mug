@@ -62,36 +62,18 @@ STRIDE = 1.5  # how far a player goes in one step, in cells
 HEAL_EVERY = 48  # frames between two sounds of healing. Each is on for 100 frames
 
 
-def place(x: float, y: float, z: float = 0) -> tuple[float, float, float]:
-    """Return a place of the arena in cells, which is what the screen uses."""
-    from mug_arena import CELL, ORIGIN
-
-    return (x - ORIGIN[0]) / CELL, (y - ORIGIN[1]) / CELL, z / CELL
-
-
-def floor_at(x: float, y: float) -> float:
-    """Return the height of the ground at a place, in cells. A wall is very high."""
-    from mug_arena import CELL, MAP
-
-    ground = MAP["floor"]
-    rows, columns = ground.shape
-    row = min(max(math.floor(y), 0), rows - 1)
-    column = min(max(math.floor(x), 0), columns - 1)
-    return float(ground[row, column]) / CELL
-
-
 def out_of_walls(
-    x: float, y: float, z: float, room: float, step: float = 0
+    floor: Any, x: float, y: float, z: float, room: float, step: float = 0
 ) -> tuple[float, float, float]:
     """Return the nearest place, in cells, that is ``room`` away from each wall. In the
     rules a player can touch a wall, and a rocket can cut the corner of one. On the
     screen the person would then look through the wall. Ground that is at most ``step``
-    higher than the place is not a wall."""
+    higher than the place is not a wall. ``floor(x, y)`` is the height of the ground."""
     row, column = math.floor(y), math.floor(x)
 
     def wall(up: int, right: int) -> float:
         """Return how much of a wall a cell is: 1, or less for a low step."""
-        high = floor_at(column + right + 0.5, row + up + 0.5) - z - step
+        high = floor(column + right + 0.5, row + up + 0.5) - z - step
         return min(1.0, max(0.0, high / 0.6))
 
     sides = ((0, -1), (0, 1), (-1, 0), (1, 0))
@@ -146,12 +128,21 @@ class Match:
     )  # fmt: skip
 
     def __init__(self, people: list[int]) -> None:
-        from mug_arena import STEP_SECONDS, Rules
+        from mug_arena import STEP_SECONDS
 
-        self.rules = Rules(soldiers=1, medics=1)
-        self.people = people
+        self.rules = self.make_rules()
+        self.people = people  # which player of the arena each person is
         self.frames = STEP_SECONDS * 60  # how many frames one step takes
         self.start()
+
+    def make_rules(self) -> Any:
+        from mug_arena import Rules
+
+        return Rules(soldiers=1, medics=1)
+
+    def scripted(self) -> Any:
+        """Return the commands of the scripted players."""
+        return self.rules.scripted(self.state)
 
     def start(self) -> None:
         self.state = self.rules.start()
@@ -201,24 +192,21 @@ class Match:
         """Play one step of the arena."""
         from mug_arena import PLAYER, parts
 
-        commands = self.rules.scripted(self.state)
+        commands = self.scripted()
         for who, action in enumerate(actions):
             commands[self.people[who]] = [
                 action["forward"], action["left"], self.turn[who], self.aim[who],
-                self.jump[who], self.fire[who], 0,
+                self.jump[who], self.fire[who], action.get("use", 0),
             ]  # fmt: skip
             self.turn[who] = self.aim[who] = 0.0
             self.jump[who] = self.fire[who] = 0
         self.before = self.state.copy()
         self.winner = self.rules.step(self.state, commands)
-        old_players, old_rockets, _ = parts(self.before, 4)
-        players, rockets, _ = parts(self.state, 4)
+        old_players, old_rockets, old_goals = parts(self.before, 4)
+        players, rockets, goals = parts(self.state, 4)
         self.stop_at_walls(old_players, players)
         self.happened(old_players.tolist(), players.tolist())
-        points_before, points = parts(self.before, 4)[2], parts(self.state, 4)[2]
-        for number, (old, new) in enumerate(zip(points_before, points, strict=True)):
-            if new[0] != old[0]:
-                self.noise("capture", number)
+        self.goals_changed(old_goals.tolist(), goals.tolist())
         lost = (old_players - players)[:, PLAYER.index("health")].tolist()
         for who, player in enumerate(self.people):
             if lost[player] > 0:
@@ -238,34 +226,43 @@ class Match:
                 self.blasts.append([*new[:3].tolist(), 0])
                 self.noise("blast", number, new[:3].tolist())
 
+    def goals_changed(self, before: list[Any], now: list[Any]) -> None:
+        """Remember what happened to the points."""
+        for number, (old, new) in enumerate(zip(before, now, strict=True)):
+            if new[0] != old[0]:
+                self.noise("capture", number)
+
     def stop_at_walls(self, before: Any, now: Any) -> None:
         """Stop a player that a blast threw through a wall. The arena looks only at the
         end of a step, and a fast player can pass a thin wall in one step."""
-        from mug_arena import CELL, PLAYER
+        from mug_arena import PLAYER
 
-        health = PLAYER.index("health")
+        land, health = self.rules.land, PLAYER.index("health")
         for old, new in zip(before, now, strict=True):
             far = max(abs(new[0] - old[0]), abs(new[1] - old[1]))
-            if far <= CELL or old[health] <= 0 or new[health] <= 0:
+            if far <= land.cell or old[health] <= 0 or new[health] <= 0:
                 continue
             # The arena moves a player along x, and then along y.
             for axis in (0, 1):
                 for part in range(1, 8):
                     at = [float(new[0]), float(old[1])] if axis else old[:2].tolist()
                     at[axis] += float(new[axis] - old[axis]) * part / 8
-                    if floor_at(*place(*at)[:2]) * CELL > max(old[2], new[2]) + 36:
+                    high = land.height(*land.place(*at)[:2]) * land.cell
+                    if high > max(old[2], new[2]) + 36:
                         new[axis], new[4 + axis] = old[axis], 0
                         break
 
     def happened(self, before: list[Any], now: list[Any]) -> None:
         """Remember what the players did that makes a sound, and who died."""
-        from mug_arena import CELL, PLAYER
+        from mug_arena import PLAYER
 
+        land = self.rules.land
         health, clip = PLAYER.index("health"), PLAYER.index("clip")
         rise, healing = PLAYER.index("rise"), PLAYER.index("healing")
 
         def stands(one: list[Any]) -> bool:
-            return bool(one[2] / CELL <= floor_at(*place(one[0], one[1])[:2]))
+            x, y, z = land.place(*one[:3])
+            return bool(z <= land.height(x, y))
 
         for number, (old, new) in enumerate(zip(before, now, strict=True)):
             if old[health] <= 0:
@@ -282,7 +279,7 @@ class Match:
                 elif stood and now_stands:
                     east, north = new[0] - old[0], new[1] - old[1]
                     far = self.walked[number]
-                    far += math.sqrt(east * east + north * north) / CELL
+                    far += math.sqrt(east * east + north * north) / land.cell
                     if int(far / STRIDE) > int(self.walked[number] / STRIDE):
                         self.noise(f"step{int(far / STRIDE) % 6}", number, new[:3])
                     self.walked[number] = far
@@ -313,7 +310,7 @@ class Match:
         return self.winner >= 0 and self.time >= self.won_at + self.after_win
 
 
-def actions_of_a_person() -> Any:
+def actions_of_a_person(**more: Any) -> Any:
     one = spaces.Box(-1, 1)
     any_angle = spaces.Box(-math.inf, math.inf)
     return spaces.Dict(
@@ -324,6 +321,7 @@ def actions_of_a_person() -> Any:
             "aim": any_angle,
             "jump": spaces.Discrete(2),
             "fire": spaces.Discrete(2),
+            **more,
         }
     )
 
@@ -334,25 +332,34 @@ class Arena(gymnasium.Env[Any, Any]):
     metadata: ClassVar[dict[str, Any]] = {"render_modes": [], "render_fps": 60}
 
     def __init__(self) -> None:
-        self.match = Match([0])
+        self.match = self.make_match([0])
         self.max_steps = self.match.length
-        self.action_space = actions_of_a_person()
+        self.action_space = self.make_actions()
         self.observation_space = spaces.Box(-math.inf, math.inf, self.seen().shape)
 
+    def make_match(self, people: list[int]) -> Any:
+        return Match(people)
+
+    def make_actions(self) -> Any:
+        return actions_of_a_person()
+
     def seen(self) -> Any:
-        return self.match.rules.observed(self.match.state)[0]
+        return self.match.rules.observed(self.match.state)[self.match.people[0]]
 
     def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
         super().reset(seed=seed)
         self.match.start()
-        return self.seen(), {"player": 0}
+        return self.seen(), {"player": self.match.people[0]}
 
     def step(self, action: Any) -> Any:
         match = self.match
         match.play([action])
-        reward = (1.0 if match.winner == 0 else -1.0) if match.won_now() else 0.0
+        reward = 0.0
+        if match.won_now():
+            reward = 1.0 if match.winner == match.people[0] // 2 else -1.0
         late = match.time >= self.max_steps
-        return self.seen(), reward, match.over(), late, {"player": 0}
+        info = {"player": match.people[0]}
+        return self.seen(), reward, match.over(), late, info
 
 
 class Duel(ParallelEnv[Any, Any, Any]):
@@ -362,10 +369,13 @@ class Duel(ParallelEnv[Any, Any, Any]):
     metadata: ClassVar[dict[str, Any]] = {"name": "duel", "render_fps": 60}
 
     def __init__(self) -> None:
-        self.match = Match([SOLDIER[agent] for agent in PEOPLE])
+        self.match = self.make_match([SOLDIER[agent] for agent in PEOPLE])
         self.max_steps = self.match.length
         self.possible_agents = list(PEOPLE)
         self.agents = list(PEOPLE)
+
+    def make_match(self, people: list[int]) -> Any:
+        return Match(people)
 
     def action_space(self, agent: Any) -> Any:
         return actions_of_a_person()
@@ -375,10 +385,12 @@ class Duel(ParallelEnv[Any, Any, Any]):
 
     def seen(self) -> dict[Any, Any]:
         rows = self.match.rules.observed(self.match.state)
-        return {agent: rows[SOLDIER[agent]] for agent in PEOPLE}
+        people = zip(PEOPLE, self.match.people, strict=True)
+        return {agent: rows[player] for agent, player in people}
 
     def infos(self) -> dict[Any, Any]:
-        return {agent: {"player": SOLDIER[agent]} for agent in PEOPLE}
+        people = zip(PEOPLE, self.match.people, strict=True)
+        return {agent: {"player": player} for agent, player in people}
 
     def reset(self, seed: int | None = None, options: Any = None) -> Any:
         self.match.start()
@@ -391,8 +403,8 @@ class Duel(ParallelEnv[Any, Any, Any]):
         rewards = dict.fromkeys(PEOPLE, 0.0)
         if match.won_now():
             rewards = {
-                agent: 1.0 if team == match.winner else -1.0
-                for team, agent in enumerate(PEOPLE)
+                agent: 1.0 if player // 2 == match.winner else -1.0
+                for agent, player in zip(PEOPLE, match.people, strict=True)
             }
         over, late = match.over(), match.time >= self.max_steps
         if over or late:
@@ -466,19 +478,20 @@ def fallen_bricks(floor: Any, death: list[float]) -> list[Any]:
     return bricks
 
 
-def scene(env: Any) -> dict[str, Any]:
-    """Give what the picture needs, with places in the units of the 3D model (one
-    unit is one cell of the map)."""
-    from mug_arena import CELL, PLAYER, ROCKET, STEP_SECONDS, parts
+def moving_things(env: Any) -> dict[str, Any]:
+    """Give the players, the shots and the sounds, with places in the units of the 3D
+    model (one unit is one cell of the map)."""
+    from mug_arena import PLAYER, ROCKET, STEP_SECONDS, parts
 
     match = env.match
+    land = match.rules.land
     # How far this frame is from the step before to the last step.
     share = 1.0
-    if match.winner < 0 and match.frames > 1:
+    if match.winner < 0 and match.frames != 1:
         share = match.time / match.frames - match.steps
 
     old_players, _, _ = parts(match.before, 4)
-    now_players, now_rockets, now_points = parts(match.state, 4)
+    now_players, now_rockets, _ = parts(match.state, 4)
     players = []
     for old_row, row in zip(old_players.tolist(), now_players.tolist(), strict=True):
         old = dict(zip(PLAYER, old_row, strict=True))
@@ -489,10 +502,14 @@ def scene(env: Any) -> dict[str, Any]:
         turned = (now["heading"] - old["heading"] + math.pi) % (2 * math.pi) - math.pi
         now["yaw"] = old["heading"] + turned * part
         now["aim"] = old["pitch"] + (now["pitch"] - old["pitch"]) * part
-        now["at"] = out_of_walls(*place(*at), 0.35, step=0.72)
+        now["at"] = out_of_walls(land.height, *land.place(*at), 0.35, step=0.72)
         # The movement on the ground: which way, and how many cells in a second.
-        moved = [(now[axis] - old[axis]) / CELL / STEP_SECONDS * part for axis in "xy"]
+        moved = [
+            (now[axis] - old[axis]) / land.cell / STEP_SECONDS * part for axis in "xy"
+        ]
         now["way"], now["speed"] = math.atan2(moved[1], moved[0]), math.hypot(*moved)
+        now["view"], now["view_up"] = now["yaw"], now["aim"]
+        now["hit"] = now["hurt"] = 0
         players.append(now)
     # The view of a person does not wait for the arena.
     for who, player in enumerate(match.people):
@@ -511,25 +528,42 @@ def scene(env: Any) -> dict[str, Any]:
             at = [one[axis] - one["v" + axis] * back for axis in "xyz"]
             fast = math.hypot(one["vx"], one["vy"], one["vz"])
             way = [one["v" + axis] / fast for axis in "xyz"]
-            flown = (one["live"] - fast * back) / CELL
-            rockets.append((number, place(*at), way, flown))
+            flown = (one["live"] - fast * back) / land.cell
+            x, y, z = out_of_walls(land.height, *land.place(*at), 0.15)
+            z = max(z, land.height(x, y) + 0.1)
+            rockets.append((number, (x, y, z), way, flown))
 
     return {
         "players": players,
         "deaths": [
-            (int(number), age, fallen_bricks(floor_at, [*place(*at), number, age]))
+            (
+                int(number),
+                age,
+                fallen_bricks(land.height, [*land.place(*at), number, age]),
+            )
             for *at, number, age in match.deaths
         ],
         "noises": [
-            (f"{name}-{when}-{source}", name, hears, place(*at))
+            (f"{name}-{when}-{source}", name, hears, land.place(*at))
             for name, source, hears, *at, when in match.noises
         ],
         "rockets": rockets,
-        "blasts": [(*place(*at), age) for *at, age in match.blasts],
-        "points": now_points.tolist(),
-        "left": max(0, env.max_steps - match.time) // 60,
+        "blasts": [(*land.place(*at), age) for *at, age in match.blasts],
         "winner": match.winner,
         "time": match.time,
+    }
+
+
+def scene(env: Any) -> dict[str, Any]:
+    """Give what the picture needs."""
+    from mug_arena import parts
+
+    land = env.match.rules.land
+    return {
+        **moving_things(env),
+        "plates": [land.place(*middle) for middle in land.middles],
+        "points": parts(env.match.state, 4)[2].tolist(),
+        "left": max(0, env.max_steps - env.match.time) // 60,
     }
 
 
@@ -599,14 +633,20 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
         surface.label("mate", name, at=(x, y, z + 2.05), size=0.24, color="#f3e3c3")
 
 
-def draw_points(surface: Any, points: Any, me: Any, team: int) -> None:
-    """Draw each point, and a sign on the two that matter now."""
-    from mug_arena import CELL, MIDDLES, ORIGIN
+def draw_sign(surface: Any, name: str, word: str, at: Any, me: Any, color: str) -> None:
+    """Draw a word in the world. A sign that is far away is larger, so a person can
+    always read it."""
+    away = math.dist(at[:2], me["at"][:2])
+    size = max(0.6, round(away * 0.04, 1))
+    surface.label(name, word, at=at, size=size, color=color)
 
+
+def draw_points(surface: Any, seen: Any, me: Any, team: int) -> None:
+    """Draw each point, and a sign on the two that matter now."""
+    points = seen["points"]
     attack, defend = goal(points, team), goal(points, 1 - team)
-    for number, (x, y, floor) in enumerate(MIDDLES):
+    for number, (x, y, floor) in enumerate(seen["plates"]):
         owner, capping, progress = points[number]
-        x, y, floor = (x - ORIGIN[0]) / CELL, (y - ORIGIN[1]) / CELL, floor / CELL
         color = team_color(owner)
         surface.model(f"plate-{number}", "plate", at=(x, y, floor), scale=0.8)
         surface.disc(
@@ -629,15 +669,8 @@ def draw_points(surface: Any, points: Any, me: Any, team: int) -> None:
             word = "CAPTURE"
         if not word:
             continue
-        away = math.dist((x, y), me["at"][:2])
-        # A sign that is far away is larger, so a person can always read it.
-        surface.label(
-            f"sign-{number}",
-            word,
-            at=(x, y, floor + 4),
-            size=max(0.6, round(away * 0.04, 1)),
-            color="#f3e3c3" if word != "DEFEND" else "#ffc04d",
-        )
+        color = "#f3e3c3" if word != "DEFEND" else "#ffc04d"
+        draw_sign(surface, f"sign-{number}", word, (x, y, floor + 4), me, color)
 
 
 def draw_shots(surface: Any, seen: Any, player: int) -> None:
@@ -652,8 +685,6 @@ def draw_shots(surface: Any, seen: Any, player: int) -> None:
             clear = 1.2
             aside = 0.3 * max(0, 1 - flown / 14)
             x, y, z = x + aside * math.sin(yaw), y - aside * math.cos(yaw), z - aside
-        x, y, z = out_of_walls(x, y, z, 0.15)
-        z = max(z, floor_at(x, y) + 0.1)
         team = TEAMS[number // 8]
         surface.model(
             f"rocket-{number}", f"rocket-{team}", at=(x, y, z), yaw=yaw, pitch=pitch
@@ -756,9 +787,13 @@ HEALS = tuple(f"heal{number}" for number in range(4))
 VOLUMES = {
     "shot": 0.6, "blast": 1.0, "bricks": 0.9, "reload": 0.4, "hit": 0.4,
     "hurt": 0.6, "capture": 0.6, "win": 0.6, "lose": 0.6, "jump": 0.4,
-    "land": 0.6, "back": 0.4, **dict.fromkeys(STEPS, 0.4), **dict.fromkeys(HEALS, 0.4),
+    "land": 0.6, "back": 0.4, "key": 0.5, "beep": 0.7, "boom": 1.0, "planted": 0.6,
+    "defused": 0.6, **dict.fromkeys(STEPS, 0.4), **dict.fromkeys(HEALS, 0.4),
 }  # fmt: skip
-PLACED = ("shot", "blast", "bricks", "jump", "land", "back", *STEPS, *HEALS)
+PLACED = (
+    "shot", "blast", "bricks", "jump", "land", "back", "key", "beep", "boom",
+    *STEPS, *HEALS,
+)  # fmt: skip
 
 
 def play_noises(surface: Any, seen: Any, player: int) -> None:
@@ -805,9 +840,8 @@ def cross(x: float, y: float, size: float) -> list[tuple[float, float]]:
     return [(x + a * 9 / 16, y + b) for a, b in turns]
 
 
-def draw_status(surface: Any, seen: Any, player: int) -> None:
-    """Draw the cross, the points, the health and the rockets on top of the world."""
-    me, left = seen["players"][player], seen["left"]
+def draw_sight(surface: Any, me: Any) -> None:
+    """Draw the cross in the middle, and red edges when the person is hurt."""
     if me["hurt"]:
         # The edges of the picture are red for a moment.
         for x, y, w, h in (
@@ -831,24 +865,16 @@ def draw_status(surface: Any, seen: Any, player: int) -> None:
     if me["hit"]:
         surface.text(text="HIT", x=0.515, y=0.475, font_size=18, color="#ffd166")
 
-    # The clock.
+
+def draw_clock(surface: Any, left: int) -> None:
+    """Draw the seconds that are left."""
     panel(surface, 0.455, 0.025, 0.09, 0.062, "#5b4a3c")
     clock = f"{left // 60}:{left % 60:02d}"
     surface.text(text=clock, x=0.476, y=0.069, font_size=25, color=CREAM)
 
-    # The five points.
-    for number, (owner, capping, progress) in enumerate(seen["points"]):
-        x = 0.382 + 0.049 * number
-        panel(surface, x, 0.9, 0.04, 0.068, team_color(owner))
-        if progress > 0:
-            high = 0.068 * progress
-            surface.rect(x=x, y=0.968 - high, w=0.04, h=high, color=team_color(capping))
-        color = INK if owner < 0 else CREAM
-        surface.text(
-            text=str(number + 1), x=x + 0.0145, y=0.945, font_size=20, color=color
-        )
 
-    # The health.
+def draw_body(surface: Any, me: Any, player: int) -> None:
+    """Draw the health of the person, and the rockets in the launcher."""
     health = math.ceil(me["health"])
     surface.polygon(points=cross(0.075, 0.885, 0.092), color=INK)
     surface.polygon(points=cross(0.075, 0.885, 0.082), color="#8b8171")
@@ -867,28 +893,44 @@ def draw_status(surface: Any, seen: Any, player: int) -> None:
         color = CREAM if number < me["clip"] else INK
         surface.rect(x=0.885 + 0.019 * number, y=0.885, w=0.011, h=0.045, color=color)
 
-    message = ""
-    if seen["winner"] >= 0:
-        message = "RED TEAM WINS" if seen["winner"] == 0 else "BLUE TEAM WINS"
-    elif health <= 0:
-        message = f"You are back in {math.ceil(me['respawn'])}"
-    if message:
-        color = RED if seen["winner"] < 1 else BLUE
-        panel(surface, 0.34, 0.3, 0.32, 0.11, color)
+
+def draw_message(surface: Any, message: str, color: str) -> None:
+    """Draw a large message."""
+    panel(surface, 0.34, 0.3, 0.32, 0.11, color)
+    at = 0.5 - 0.0078 * len(message)
+    surface.text(text=message, x=at, y=0.373, font_size=32, color=CREAM)
+
+
+def draw_status(surface: Any, seen: Any, player: int) -> None:
+    """Draw everything that is on top of the world."""
+    me = seen["players"][player]
+    draw_sight(surface, me)
+    draw_clock(surface, seen["left"])
+    for number, (owner, capping, progress) in enumerate(seen["points"]):
+        x = 0.382 + 0.049 * number
+        panel(surface, x, 0.9, 0.04, 0.068, team_color(owner))
+        if progress > 0:
+            high = 0.068 * progress
+            surface.rect(x=x, y=0.968 - high, w=0.04, h=high, color=team_color(capping))
+        color = INK if owner < 0 else CREAM
         surface.text(
-            text=message,
-            x=0.5 - 0.0078 * len(message),
-            y=0.373,
-            font_size=32,
-            color=CREAM,
+            text=str(number + 1), x=x + 0.0145, y=0.945, font_size=20, color=color
         )
 
+    draw_body(surface, me, player)
+    if seen["winner"] >= 0:
+        message = "RED TEAM WINS" if seen["winner"] == 0 else "BLUE TEAM WINS"
+        draw_message(surface, message, RED if seen["winner"] == 0 else BLUE)
+    elif me["health"] <= 0:
+        draw_message(surface, f"You are back in {math.ceil(me['respawn'])}", RED)
 
-def render(surface: Any, step: Any) -> None:
-    """Draw the match through the eyes of the person."""
-    seen = step.info["scene"]
-    player = step.info["player"]
-    me = seen["players"][player]
+
+def draw_world(
+    surface: Any, seen: Any, player: int, land: str, watched: int, hands: bool = True
+) -> None:
+    """Draw the town, the players, the shots and the sounds. The camera is in the eyes
+    of the player ``watched``. ``hands=False`` leaves out the launcher."""
+    me = seen["players"][watched]
     x, y, z = me["at"]
     yaw, pitch = me["view"], me["view_up"]
     # A low warm sun, and a blue light from the sky in the shadows.
@@ -902,12 +944,11 @@ def render(surface: Any, step: Any) -> None:
         shadows=True,
         reach=36,
     )
-    surface.model("map", "map", at=(0, 0, 0))
-    draw_points(surface, seen["points"], me, player // 2)
+    surface.model("map", f"map-{land}", at=(0, 0, 0))
     for number, one in enumerate(seen["players"]):
         # A mate that stands in the same place would hide everything.
         near = math.dist(one["at"], me["at"]) < 0.6
-        if number != player and one["health"] > 0 and not near:
+        if number != watched and one["health"] > 0 and not near:
             draw_player(surface, number, one, number // 2 == player // 2)
     draw_deaths(surface, seen)
     draw_shots(surface, seen, player)
@@ -915,6 +956,8 @@ def render(surface: Any, step: Any) -> None:
     if me["health"] > 0:
         eyes = (x, y, z + 68 / 50)
         surface.eyes(at=eyes, yaw=yaw, pitch=pitch)
+        if not hands or watched != player:
+            return
         # The launcher moves a little when the person walks, and jumps back at a shot.
         walks = min(1, me["speed"] / 4) if me["rise"] == 0 else 0
         # It is small and near the eyes. That looks the same as large and far away, and
@@ -938,20 +981,36 @@ def render(surface: Any, step: Any) -> None:
         )
     else:
         surface.eyes(at=(x, y, z + 5), yaw=yaw, pitch=-1.2)
+
+
+def render(surface: Any, step: Any) -> None:
+    """Draw the match through the eyes of the person."""
+    seen, player = step.info["scene"], step.info["player"]
+    draw_world(surface, seen, player, "cp_sunshine", watched=player)
+    draw_points(surface, seen, seen["players"][player], player // 2)
     draw_status(surface, seen, player)
+
+
+DIST = Path(__file__).resolve().parent / "dist"
+PACKAGE = DIST / "mug_arena-0.1.0-py3-none-any.whl"
+
+
+def files_for(land: str) -> list[Asset]:
+    """Return the models, pictures and sounds of a game on one map."""
+    from examples.arena.art import people
+
+    if not PACKAGE.exists():
+        raise FileNotFoundError(f"{PACKAGE} is missing: run examples/arena/build.sh")
+    # The bricks are quick to make, so they are new at each start.
+    people.bricks(DIST)
+    files = [*DIST.glob("*.glb"), *(DIST.parent / "sounds").glob("*.mp3")]
+    files = [one for one in files if not one.stem.startswith("map-")]
+    files += [DIST / f"map-{land}.glb", DIST / f"plan-{land}.png"]
+    return [Asset(one.stem, str(one)) for one in sorted(files)]
 
 
 def arena_study(two_people: bool = False) -> Study:
     """Return the ordered activities one participant walks through."""
-    from examples.arena.art import people
-
-    built = Path(__file__).resolve().parent / "dist"
-    package = built / "mug_arena-0.1.0-py3-none-any.whl"
-    if not package.exists():
-        raise FileNotFoundError(f"{package} is missing: run examples/arena/build.sh")
-    # The bricks are quick to make, so they are new at each start.
-    people.bricks(built)
-    files = sorted([*built.glob("*.glb"), *(built.parent / "sounds").glob("*.mp3")])
     return Study(
         Form(
             "consent",
@@ -972,8 +1031,8 @@ def arena_study(two_people: bool = False) -> Study:
             controls=controls,
             scene=scene,
             render=render,
-            assets=[Asset(one.stem, str(one)) for one in files],
-            packages=[str(package)],
+            assets=files_for("cp_sunshine"),
+            packages=[str(PACKAGE)],
             size=(1120, 630),
             start_button=not two_people,  # two people start at the same time
         ),
