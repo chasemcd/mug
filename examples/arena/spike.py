@@ -65,6 +65,8 @@ How to play:
 - The **left mouse button** fires a rocket. You have four, and they load again.
 - Hold **E** to plant the spike on the yellow ground of a site (4 seconds), or to defuse
   it (7 seconds). You cannot walk or fire while you do this.
+- A medic that heals for 40 seconds can protect itself and its soldier for 8 seconds. A
+  large **bubble** is then around each of them, and rockets do not hurt them.
 - Walk over a spike on the ground to pick it up.
 - **Esc** gives the mouse pointer back. Click the picture to play on.
 """

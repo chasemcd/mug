@@ -492,6 +492,7 @@ def moving_things(env: Any) -> dict[str, Any]:
 
     old_players, _, _ = parts(match.before, 4)
     now_players, now_rockets, _ = parts(match.state, 4)
+    uber, healing = PLAYER.index("uber"), PLAYER.index("healing")
     players = []
     for old_row, row in zip(old_players.tolist(), now_players.tolist(), strict=True):
         old = dict(zip(PLAYER, old_row, strict=True))
@@ -510,6 +511,11 @@ def moving_things(env: Any) -> dict[str, Any]:
         now["way"], now["speed"] = math.atan2(moved[1], moved[0]), math.hypot(*moved)
         now["view"], now["view_up"] = now["yaw"], now["aim"]
         now["hit"] = now["hurt"] = 0
+        # The charge of a medic protects the medic and the player that it heals.
+        now["safe"] = now["uber"] > 0 or any(
+            medic[uber] > 0 and medic[healing] == len(players)
+            for medic in now_players.tolist()
+        )
         players.append(now)
     # The view of a person does not wait for the arena.
     for who, player in enumerate(match.people):
@@ -623,7 +629,7 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
         animation=movement,
         speed=abs(speed),
     )
-    if one["uber"] > 0:
+    if one["safe"]:
         color = team_color(number // 2)
         surface.sphere(
             f"uber-{number}", at=(x, y, z + 0.9), radius=1.1, color=color, alpha=0.4

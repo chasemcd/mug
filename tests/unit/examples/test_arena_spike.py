@@ -194,3 +194,17 @@ def test_a_person_who_is_down_sees_the_medic_defuse(game: Any) -> None:
     assert "DEFUSING" in drawn and "Hold E to defuse" not in drawn
     # The other team is not told.
     assert "DEFUSING" not in words(game, {"player": 0})
+
+
+def test_a_soldier_that_a_charged_medic_protects_has_a_bubble(game: Any) -> None:
+    site = game.match.rules.land.middles[0]
+    put(game, 0, site)
+    put(game, 1, (site[0] + 60, site[1], site[2]))
+    medic = parts(game.match.state, 4)[0][1]
+    medic[PLAYER.index("heading")] = 3.14  # it looks at the soldier
+    medic[PLAYER.index("uber")] = 8
+    game.step(STILL)
+    game.step(STILL)
+    assert [one["safe"] for one in spike_scene(game)["players"]] == [
+        True, True, False, False,
+    ]  # fmt: skip
