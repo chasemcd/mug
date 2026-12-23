@@ -248,9 +248,10 @@ def look_controls(keys: Any, mouse: Any) -> list[float]:
 def look_render(surface: Any, step: Any) -> None:
     surface.sky("#0000ff")
     surface.daylight("day", strength=3)
-    # After one and a half seconds the model plays its animation.
+    # At first it is a new object in each frame, so it is seen only if a model that is
+    # loaded shows in the same frame. After 1.5 seconds it plays its animation.
     surface.model(
-        "shape",
+        f"shape-{min(int(step.observation[0]), 80)}",
         "triangle",
         at=(3, 0, 0),
         yaw=1.5707963,
@@ -284,7 +285,7 @@ def test_a_package_file_and_a_model_file_of_the_study_reach_the_browser(
     with serving(study, store=store) as address:
         screen.goto(address)
         screen.get_by_role("button", name="Play").click(timeout=120_000)
-        time.sleep(1)
+        time.sleep(0.7)
         colors = _colors(screen)
         time.sleep(4)
         later = _colors(screen)

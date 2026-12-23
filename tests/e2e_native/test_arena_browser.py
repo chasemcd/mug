@@ -87,7 +87,8 @@ def test_a_match_is_drawn_and_verifies(screen: Page, name: str) -> None:
             screen.evaluate(_TURN, [35, 2, True])
             time.sleep(0.2)
         screen.keyboard.up("w")
-        screen.keyboard.press("e", delay=200)
+        for key in "2fq1ec":
+            screen.keyboard.press(key, delay=400)
         screen.get_by_text("The end.").wait_for(timeout=120_000)
         episode = _episode(store)
     assert episode["frame_count"] == 180

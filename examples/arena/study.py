@@ -120,6 +120,7 @@ class Match:
 
     length = 5 * 60 * 60  # five minutes
     after_win = 180  # frames that show who won
+    medics = True  # whether the second player of each team is a medic
     # Everything that changes in a match, so a frame can be played again.
     CHANGES = (
         "state", "before", "time", "steps", "hit", "hurt", "turn", "aim", "jump",
@@ -430,7 +431,7 @@ def duel() -> Any:
     return Duel()
 
 
-def fallen_bricks(floor: Any, death: list[float]) -> list[Any]:
+def fallen_bricks(floor: Any, death: list[float], medics: bool = True) -> list[Any]:
     """Return the bricks of a player that died: colour, place, yaw and pitch of each.
 
     ``floor(x, y)`` is the height of the ground. All is in cells and seconds. The
@@ -440,7 +441,8 @@ def fallen_bricks(floor: Any, death: list[float]) -> list[Any]:
     second = age / 60
     team = TEAMS[int(number) // 2]
     # A medic has a light coat.
-    body = ("skin", team, "skin") if number % 2 else (team, team, "skin")
+    is_medic = medics and number % 2 == 1
+    body = ("skin", team, "skin") if is_medic else (team, team, "skin")
     bricks = []
     for one in range(30):
         # Boots at the bottom, then the body, then the head.
@@ -511,6 +513,8 @@ def moving_things(env: Any) -> dict[str, Any]:
         now["way"], now["speed"] = math.atan2(moved[1], moved[0]), math.hypot(*moved)
         now["view"], now["view_up"] = now["yaw"], now["aim"]
         now["hit"] = now["hurt"] = 0
+        now["weapon"], now["swap"] = 1, 0.0  # the launcher, and it is in the hands
+        now["medic"] = match.medics and len(players) % 2 == 1
         # The charge of a medic protects the medic and the player that it heals.
         now["safe"] = now["uber"] > 0 or any(
             medic[uber] > 0 and medic[healing] == len(players)
@@ -545,7 +549,9 @@ def moving_things(env: Any) -> dict[str, Any]:
             (
                 int(number),
                 age,
-                fallen_bricks(land.height, [*land.place(*at), number, age]),
+                fallen_bricks(
+                    land.height, [*land.place(*at), number, age], match.medics
+                ),
             )
             for *at, number, age in match.deaths
         ],
@@ -603,7 +609,7 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
     """Draw a player that is not the person: the legs, and the body on them."""
     x, y, z = one["at"]
     team = TEAMS[number // 2]
-    kind = "medic" if number % 2 else "soldier"
+    kind = "medic" if one["medic"] else "soldier"
     movement, legs, speed = "idle", one["yaw"], 1.0
     if one["rise"] != 0:
         movement = "jump"
@@ -622,7 +628,7 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
     )
     surface.model(
         f"body-{number}",
-        f"{kind}-body-{team}",
+        f"{kind if one['weapon'] == 1 else 'healer'}-body-{team}",
         at=(x, y, z + WAIST),
         yaw=one["yaw"],
         pitch=one["aim"] * 0.7,
@@ -635,7 +641,7 @@ def draw_player(surface: Any, number: int, one: Any, mate: bool) -> None:
             f"uber-{number}", at=(x, y, z + 0.9), radius=1.1, color=color, alpha=0.4
         )
     if mate:
-        name = f"Medic  {one['health']:.0f}"
+        name = f"{'Medic' if one['medic'] else 'Partner'}  {one['health']:.0f}"
         surface.label("mate", name, at=(x, y, z + 2.05), size=0.24, color="#f3e3c3")
 
 
@@ -752,6 +758,13 @@ def draw_shots(surface: Any, seen: Any, player: int) -> None:
             y + 0.72 * north - 0.18 * east,
             z + 0.98,
         )
+        if number == player:  # from the gun that the person sees in their hands
+            tip = 0.9 * math.cos(one["view_up"])
+            start = (
+                x + tip * math.cos(one["view"]) + 0.32 * math.sin(one["view"]),
+                y + tip * math.sin(one["view"]) - 0.32 * math.cos(one["view"]),
+                z + 1.0 + 0.9 * math.sin(one["view_up"]),
+            )
         end = (mate["at"][0], mate["at"][1], mate["at"][2] + 0.9)
         if one["healing"] == player:
             # Stop in front of the person, and not in the eyes.
@@ -794,10 +807,13 @@ VOLUMES = {
     "shot": 0.6, "blast": 1.0, "bricks": 0.9, "reload": 0.4, "hit": 0.4,
     "hurt": 0.6, "capture": 0.6, "win": 0.6, "lose": 0.6, "jump": 0.4,
     "land": 0.6, "back": 0.4, "key": 0.5, "beep": 0.7, "boom": 1.0, "planted": 0.6,
-    "defused": 0.6, **dict.fromkeys(STEPS, 0.4), **dict.fromkeys(HEALS, 0.4),
+    "defused": 0.6, "throw": 0.5, "swap": 0.35, "bounce": 0.5, "smoke": 0.7,
+    "flash": 0.9,
+    **dict.fromkeys(STEPS, 0.4), **dict.fromkeys(HEALS, 0.4),
 }  # fmt: skip
 PLACED = (
-    "shot", "blast", "bricks", "jump", "land", "back", "key", "beep", "boom",
+    "throw", "bounce", "swap", "smoke", "flash", "shot", "blast", "bricks", "jump",
+    "land", "back", "key", "beep", "boom",
     *STEPS, *HEALS,
 )  # fmt: skip
 
@@ -975,11 +991,11 @@ def draw_world(
         hands = (
             x - kick * flat * math.cos(yaw) + sway * math.sin(yaw),
             y - kick * flat * math.sin(yaw) - sway * math.cos(yaw),
-            eyes[2] - kick * up - abs(sway),
+            eyes[2] - kick * up - abs(sway) - small * 0.6 * me["swap"],
         )
         surface.model(
             "hands",
-            f"hands-{TEAMS[player // 2]}",
+            f"hands-{'' if me['weapon'] == 1 else 'healer-'}{TEAMS[player // 2]}",
             at=hands,
             yaw=yaw,
             pitch=pitch + 0.25 * kick / small,

@@ -168,6 +168,19 @@ def launcher(made: Figure, part: int, team: str, at: Any) -> None:
     )
 
 
+def healer(made: Figure, part: int, team: str, at: Any) -> None:
+    """Add a gun that heals, whose middle is at ``at``."""
+    x, y, z = at
+    made.piece(
+        part, "#a9a596", [(x - 0.2, y, z - 0.01), (x, y, z), (x + 0.2, y, z)],
+        [0.085, 0.075, 0.05], metal=True,
+    )  # fmt: skip
+    ring = [(x + 0.04, y, z), (x + 0.12, y, z)]
+    made.piece(part, TEAMS[team], ring, [0.08, 0.075])
+    muzzle = [(x + 0.22, y, z), (x + 0.32, y, z)]
+    made.piece(part, STEEL, muzzle, [0.04, 0.085], metal=True)
+
+
 def head(made: Figure, part: int) -> None:
     """Add a neck and a face with a strong chin."""
     made.piece(part, SKIN, [(0, 0, 0.5), (0.01, 0, 0.62)], [0.075, 0.07])
@@ -181,8 +194,9 @@ def head(made: Figure, part: int) -> None:
         made.piece(part, SKIN, ear, [0.03, 0.025])
 
 
-def soldier_body(team: str) -> Figure:
-    """Make the body of the soldier: a coat, a round helmet, and the launcher."""
+def soldier_body(team: str, heals: bool = False) -> Figure:
+    """Make the body of the soldier: a coat, a round helmet, and the launcher, or the
+    gun that heals."""
     made, color, dark = Figure(), TEAMS[team], DARK[team]
     body = made.part("body")
     made.piece(
@@ -215,8 +229,13 @@ def soldier_body(team: str) -> Figure:
         [(0.172, 0.195), (0.158, 0.18), (0.152, 0.17), (0.115, 0.13), (0.06, 0.07)],
         square=2.1, metal=True, shade=0.4,
     )  # fmt: skip
-    launcher(made, body, team, (0.12, -0.27, 0.56))
-    for side, hand in ((-1, (0.16, -0.27, 0.38)), (1, (0.42, -0.2, 0.47))):
+    if heals:
+        healer(made, body, team, (0.42, -0.18, 0.18))
+        holds = ((-1, (0.3, -0.2, 0.09)), (1, (0.48, -0.12, 0.14)))
+    else:
+        launcher(made, body, team, (0.12, -0.27, 0.56))
+        holds = ((-1, (0.16, -0.27, 0.38)), (1, (0.42, -0.2, 0.47)))
+    for side, hand in holds:
         shoulder = np.array([0, side * 0.27, 0.39])
         elbow = (
             np.array([0.1, side * 0.36, 0.2])
@@ -286,13 +305,7 @@ def medic_body(team: str) -> Figure:
         (0.3, -0.2, 0.12),
     ]
     made.piece(body, "#3b3b3b", hose, [0.022] * 4)
-    made.piece(
-        body, "#a9a596", [(0.2, -0.18, 0.17), (0.4, -0.18, 0.18), (0.6, -0.18, 0.18)],
-        [0.085, 0.075, 0.05], metal=True,
-    )  # fmt: skip
-    made.piece(body, color, [(0.44, -0.18, 0.18), (0.52, -0.18, 0.18)], [0.08, 0.075])
-    muzzle = [(0.62, -0.18, 0.18), (0.72, -0.18, 0.18)]
-    made.piece(body, STEEL, muzzle, [0.04, 0.085], metal=True)
+    healer(made, body, team, (0.4, -0.18, 0.18))
     for side, hand in ((-1, (0.28, -0.2, 0.09)), (1, (0.46, -0.12, 0.14))):
         shoulder = np.array([0, side * 0.225, 0.38])
         elbow = np.array([0.06, side * 0.32, 0.12])
@@ -326,12 +339,15 @@ def breathe(made: Figure, body: int) -> None:
     made.animate("jump", share, {body: (none + 0.05, places(none))})
 
 
-def hands(team: str) -> Figure:
-    """Make what a soldier sees of itself: the launcher and an arm. The eyes are at
+def hands(team: str, heals: bool = False) -> Figure:
+    """Make what a soldier sees of itself: its gun and an arm. The eyes are at
     the zero point."""
     made = Figure()
     root = made.part("hands")
-    launcher(made, root, team, (0.62, -0.34, -0.36))
+    if heals:
+        healer(made, root, team, (0.72, -0.32, -0.36))
+    else:
+        launcher(made, root, team, (0.62, -0.34, -0.36))
     arm = [(0.1, -0.5, -0.8), (0.5, -0.38, -0.62)]
     made.piece(root, TEAMS[team], arm, [0.1, 0.075])
     cuff = [(0.48, -0.385, -0.63), (0.55, -0.37, -0.6)]
@@ -437,6 +453,8 @@ def build(folder: Path) -> None:
         rocket(team).save(folder / f"rocket-{team}.glb")
     for team in ("red", "blue"):
         hands(team).save(folder / f"hands-{team}.glb")
+        hands(team, heals=True).save(folder / f"hands-healer-{team}.glb")
+        soldier_body(team, heals=True).save(folder / f"healer-body-{team}.glb")
     plate().save(folder / "plate.glb")
     spike().save(folder / "spike.glb")
 

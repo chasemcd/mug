@@ -5,19 +5,28 @@ These modules use ASD-STE100 Simplified Technical English.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 pytest.importorskip("mug_arena")
 
 from mug_arena import PLAYER, SPIKE, parts
 
-from examples.arena.spike import SpikeArena, SpikeDuel, spike_render, spike_scene
+from examples.arena.spike import (
+    SpikeArena,
+    SpikeDuel,
+    spike_controls,
+    spike_render,
+    spike_scene,
+)
 from mug.game.surface import Surface
 
 STILL = {
     "forward": 0, "left": 0, "turn": 0.0, "aim": 0.0, "jump": 0, "fire": 0, "use": 0,
+    "weapon": 0,
 }  # fmt: skip
 HEALTH = PLAYER.index("health")
 
@@ -63,7 +72,7 @@ def kill(env: Any, *players: int) -> None:
     parts(env.match.state, 4)[0][list(players), HEALTH] = 0
 
 
-def test_a_person_plants_with_e_and_wins_when_the_spike_goes_off(game: Any) -> None:
+def test_a_person_plants_with_f_and_wins_when_the_spike_goes_off(game: Any) -> None:
     info = {"player": 0}
     assert "YOU ATTACK" in words(game, info)
     put(game, 0, game.match.rules.land.middles[1])
@@ -73,7 +82,7 @@ def test_a_person_plants_with_e_and_wins_when_the_spike_goes_off(game: Any) -> N
     heard: set[str] = set()
     for _ in range(3):
         game.step(STILL)
-    assert "Hold E to plant" in words(game, info)
+    assert "Hold F to plant" in words(game, info)
     for frame in range(250):
         put(game, 2, game.match.rules.land.map["spawns"][1])
         game.step(use)
@@ -181,7 +190,7 @@ def test_a_defender_is_not_told_where_the_spike_is(game: Any) -> None:
     assert "SPIKE" not in words(game, {"player": 2})
 
 
-def test_a_person_who_is_down_sees_the_medic_defuse(game: Any) -> None:
+def test_a_person_who_is_down_sees_the_partner_defuse(game: Any) -> None:
     site = game.match.rules.land.middles[0]
     put(game, 3, site)
     kill(game, 0, 2)
@@ -191,20 +200,90 @@ def test_a_person_who_is_down_sees_the_medic_defuse(game: Any) -> None:
         game.step(STILL)
     assert game.match.spike()["user"] == 3
     drawn = words(game, {"player": 2})
-    assert "DEFUSING" in drawn and "Hold E to defuse" not in drawn
+    assert "DEFUSING" in drawn and "Hold F to defuse" not in drawn
+    assert "SMOKE" not in drawn and "SMOKE" in words(game, {"player": 3})
     # The other team is not told.
     assert "DEFUSING" not in words(game, {"player": 0})
 
 
-def test_a_soldier_that_a_charged_medic_protects_has_a_bubble(game: Any) -> None:
-    site = game.match.rules.land.middles[0]
-    put(game, 0, site)
-    put(game, 1, (site[0] + 60, site[1], site[2]))
-    medic = parts(game.match.state, 4)[0][1]
-    medic[PLAYER.index("heading")] = 3.14  # it looks at the soldier
-    medic[PLAYER.index("uber")] = 8
+def test_a_person_throws_each_ability_one_time_and_sees_it(game: Any) -> None:
+    from mug_arena import OPEN, SPENT, abilities
+
+    spots = game.match.rules.land.middles
+    heard: set[str] = set()
+    info = {"player": 0}
+    for use in (2, 3, 4):
+        for frame in range(130):
+            put(game, 0, spots[0])
+            put(game, 2, game.match.rules.land.map["spawns"][1])
+            game.step(STILL | {"use": use if frame < 5 else 0})
+            heard |= {one[0] for one in game.match.noises}
+            words(game, info)
+    stages = abilities(game.match.state, 4)[0][:3, 6].tolist()
+    assert stages == [OPEN, SPENT, SPENT]
+    assert {"throw", "bounce", "smoke", "blast", "flash"} <= heard
+    seen = spike_scene(game)
+    assert seen["ready"][0] == [False] * 3 and seen["ready"][1] == [True] * 3
+    assert len(seen["smokes"]) == 1
+
+
+def test_the_keys_choose_what_the_hands_do() -> None:
+    def use(keys: str, name: str = "use") -> int:
+        mouse = SimpleNamespace(dx=0, dy=0, left=False, right=False)
+        return int(spike_controls(set(keys), mouse)[name])
+
+    assert [use(""), use("f"), use("q"), use("e"), use("c")] == [0, 1, 2, 3, 4]
+    assert [use(keys, "weapon") for keys in ("", "1", "2")] == [0, 1, 2]
+
+
+def test_a_person_swaps_to_the_healing_gun_and_back(game: Any) -> None:
+    clip = PLAYER.index("clip")
+    red, x = parts(game.match.state, 4)[0], game.match.rules.land.middles[0]
+    game.match.scripted = lambda: np.zeros((4, 7), np.float32)
+
+    def play(frames: int, **action: int) -> None:
+        nonlocal red
+        for _ in range(frames):
+            put(game, 0, x)
+            put(game, 1, (x[0] + 60, x[1], x[2]))
+            parts(game.match.state, 4)[0][0, PLAYER.index("heading")] = 0
+            game.step(STILL | action)
+        red = parts(game.match.state, 4)[0]
+
+    red[1, HEALTH] = 100
+    play(1, weapon=2, fire=1)
+    play(10, fire=1)
+    assert red[1, HEALTH] == 100 and red[0, clip] == 4  # it takes the gun first
+    play(60, fire=1)
+    assert 118 < red[1, HEALTH] < 125 and red[0, clip] == 4
+    assert spike_scene(game)["players"][0]["weapon"] == 2
+    healed = red[1, HEALTH]
+    play(1, weapon=1)
+    play(30, fire=1)
+    assert red[1, HEALTH] == healed and red[0, clip] == 3
+
+
+def test_a_blind_person_sees_a_bright_picture_that_gets_weaker(game: Any) -> None:
+    from mug_arena import abilities
+
+    def cover() -> float:
+        surface = Surface()
+        client_only(surface)
+        found: list[float] = []
+        rect = surface.rect
+        surface.rect = lambda **more: (  # type: ignore[method-assign]
+            found.append(more["alpha"]) if more["w"] == 1 else None, rect(**more)
+        )[1]  # fmt: skip
+        spike_render(surface, Shown(game, {"player": 0}))
+        return max(found, default=0)
+
+    assert cover() == 0
+    abilities(game.match.state, 4)[1][0] = 2
     game.step(STILL)
-    game.step(STILL)
-    assert [one["safe"] for one in spike_scene(game)["players"]] == [
-        True, True, False, False,
-    ]  # fmt: skip
+    first = cover()
+    for _ in range(90):
+        game.step(STILL)
+    assert first > 0.9 and 0 < cover() < 0.7
+    for _ in range(40):
+        game.step(STILL)
+    assert cover() == 0

@@ -308,3 +308,21 @@ def test_each_rocket_ends_in_a_blast(match: Any) -> None:
             for name, who, *_, when in match.match.noises
         )
     assert blasts >= ends > 5
+
+
+def test_a_soldier_that_a_charged_medic_protects_has_a_bubble(match: Any) -> None:
+    from mug_arena import PLAYER, parts
+
+    from examples.arena.study import scene
+
+    players = parts(match.match.state, 4)[0]
+    site = match.match.rules.land.middles[0]
+    players[0, :3] = site
+    players[1, :3] = (site[0] + 60, site[1], site[2])
+    players[1, PLAYER.index("heading")] = 3.14  # the medic looks at the soldier
+    players[1, PLAYER.index("uber")] = 8
+    match.step(STILL)
+    match.step(STILL)
+    assert [one["safe"] for one in scene(match)["players"]] == [
+        True, True, False, False,
+    ]  # fmt: skip

@@ -40,6 +40,8 @@ export class Scene3D {
         this.painted = 0;
         this.made = new Map();
         this.models = new Map();
+        // The model files that are here, by name.
+        this.here = new Map();
         this.view = document.createElement('canvas');
         this.view.style.position = 'absolute';
         this.view.setAttribute('aria-hidden', 'true');
@@ -322,19 +324,7 @@ export class Scene3D {
             console.warn('the study declared no model named ' + name);
             return group;
         }
-        let loaded = this.models.get(name);
-        if (loaded === undefined) {
-            loaded = Promise.all([
-                import(/* @vite-ignore */ GLTF_URL),
-                import(/* @vite-ignore */ COPY_URL),
-            ]).then(async ([loader, copier]) => {
-                const file = await new loader.GLTFLoader().loadAsync(address);
-                // A plain copy of a model with a skeleton moves the first one's bones.
-                return { copy: () => copier.clone(file.scene), clips: file.animations };
-            });
-            this.models.set(name, loaded);
-        }
-        void loaded.then((file) => {
+        const add = (file) => {
             var _a;
             const copy = file.copy();
             // A model file has its height on the y axis. Here height is z.
@@ -351,6 +341,29 @@ export class Scene3D {
             if (file.clips.length > 0) {
                 group.userData = { mixer: new three.AnimationMixer(copy), clips: file.clips };
             }
+        };
+        // A file that is here already is drawn in this frame. To wait for its promise
+        // would leave one frame with nothing in this place.
+        const here = this.here.get(name);
+        if (here !== undefined) {
+            add(here);
+            return group;
+        }
+        let loaded = this.models.get(name);
+        if (loaded === undefined) {
+            loaded = Promise.all([
+                import(/* @vite-ignore */ GLTF_URL),
+                import(/* @vite-ignore */ COPY_URL),
+            ]).then(async ([loader, copier]) => {
+                const file = await new loader.GLTFLoader().loadAsync(address);
+                // A plain copy of a model with a skeleton moves the first one's bones.
+                return { copy: () => copier.clone(file.scene), clips: file.animations };
+            });
+            this.models.set(name, loaded);
+        }
+        void loaded.then((file) => {
+            this.here.set(name, file);
+            add(file);
         }, (why) => console.warn('the model ' + name + ' could not be loaded: ' + String(why)));
         return group;
     }

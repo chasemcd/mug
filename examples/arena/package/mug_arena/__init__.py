@@ -40,6 +40,9 @@ PLAYER = [
 ]
 ROCKET = ["x", "y", "z", "vx", "vy", "vz", "live"]
 POINT = ["owner", "capping", "progress"]
+THROW = ["x", "y", "z", "vx", "vy", "vz", "stage", "seconds"]
+READY, FLYING, OPEN, SPENT = range(4)  # the stages of a throw
+ABILITIES = ["smoke", "grenade", "flash"]  # each player throws each of them one time
 SPIKE = ["carrier", "x", "y", "z", "planted", "user", "progress"]
 ROCKETS, POINTS = 4, 5  # rockets of a player, and control points
 
@@ -118,7 +121,8 @@ class Rules:
     ``parts`` gives its players and rockets, and its points or its spike.
 
     With ``spike=True`` the game is plant and defuse, and ``seconds`` is the time to
-    plant. Without it, the game has control points."""
+    plant. All its players are the same: they fire, heal and throw. Without it, the game
+    has control points."""
 
     def __init__(
         self,
@@ -211,5 +215,16 @@ def parts(state: Any, players: int) -> tuple[Any, Any, Any]:
     return (
         state[:first].reshape(players, len(PLAYER)),
         state[first:second].reshape(players * ROCKETS, len(ROCKET)),
-        rest if len(rest) == len(SPIKE) else rest.reshape(POINTS, len(POINT)),
+        rest.reshape(POINTS, len(POINT))
+        if len(rest) == POINTS * len(POINT)
+        else rest[-len(SPIKE) :],
     )
+
+
+def abilities(state: Any, players: int) -> tuple[Any, Any]:
+    """Return what the players of a game with a spike threw, one row for each player and
+    each of ``ABILITIES``, and the seconds that each player is still blind."""
+    first = players * (len(PLAYER) + ROCKETS * len(ROCKET))
+    second = first + players * len(ABILITIES) * len(THROW)
+    throws = state[first:second].reshape(players * len(ABILITIES), len(THROW))
+    return throws, state[second : second + players]

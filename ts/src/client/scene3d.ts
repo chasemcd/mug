@@ -73,6 +73,8 @@ export class Scene3D {
   private painted = 0;
   private readonly made = new Map<string, Made>();
   private readonly models = new Map<string, any>();
+  // The model files that are here, by name.
+  private readonly here = new Map<string, any>();
   private readonly view: HTMLCanvasElement;
 
   constructor(
@@ -362,6 +364,28 @@ export class Scene3D {
       console.warn('the study declared no model named ' + name);
       return group;
     }
+    const add = (file: any): void => {
+      const copy = file.copy();
+      // A model file has its height on the y axis. Here height is z.
+      copy.rotation.x = Math.PI / 2;
+      copy.scale.setScalar(command.scale ?? 1);
+      copy.traverse((part: any) => {
+        part.castShadow = part.receiveShadow = true;
+        // A texture on the ground stays sharp when it is seen from the side.
+        if (part.material?.map) part.material.map.anisotropy = 8;
+      });
+      group.add(copy);
+      if (file.clips.length > 0) {
+        group.userData = { mixer: new three.AnimationMixer(copy), clips: file.clips };
+      }
+    };
+    // A file that is here already is drawn in this frame. To wait for its promise
+    // would leave one frame with nothing in this place.
+    const here = this.here.get(name);
+    if (here !== undefined) {
+      add(here);
+      return group;
+    }
     let loaded = this.models.get(name) as Promise<any> | undefined;
     if (loaded === undefined) {
       loaded = Promise.all([
@@ -376,19 +400,8 @@ export class Scene3D {
     }
     void loaded.then(
       (file) => {
-        const copy = file.copy();
-        // A model file has its height on the y axis. Here height is z.
-        copy.rotation.x = Math.PI / 2;
-        copy.scale.setScalar(command.scale ?? 1);
-        copy.traverse((part: any) => {
-          part.castShadow = part.receiveShadow = true;
-          // A texture on the ground stays sharp when it is seen from the side.
-          if (part.material?.map) part.material.map.anisotropy = 8;
-        });
-        group.add(copy);
-        if (file.clips.length > 0) {
-          group.userData = { mixer: new three.AnimationMixer(copy), clips: file.clips };
-        }
+        this.here.set(name, file);
+        add(file);
       },
       (why) => console.warn('the model ' + name + ' could not be loaded: ' + String(why)),
     );

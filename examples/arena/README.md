@@ -11,7 +11,11 @@ There are two games, each on its own map:
 - **Control points** (`study.py`): take the five points of the map.
 - **Plant and defuse** (`spike.py`): the attackers bring a spike to site A or B, plant it
   and protect it until it goes off. The defenders stop them or defuse it. A match has four
-  rounds, and the people change sides after two. Hold **E** to plant or to defuse.
+  rounds, and the people change sides after two. Hold **F** to plant or to defuse.
+  All players are the same here: each has the launcher, can take a healing gun (**2**, and
+  **1** for the launcher), and has one smoke (**Q**), one grenade (**E**) and one flash (**C**) in each round. A
+  flash makes the picture bright for up to 2.5 seconds, so tell participants who are
+  sensitive to light about it.
 
 The rules are the arena's own C
 code, compiled to WebAssembly. The server plays each run again with the same rules and
